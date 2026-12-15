@@ -37,6 +37,7 @@ const ALLOWED_GLOBALS = new Set([
     "GM_removeValueChangeListener", "GM_info",
     // esbuild build-time define macros
     "__BCAMPX_PLAYER_SHELL_CSS__", "__BCAMPX_ENHANCEMENT_CSS__",
+    "__BCAMPX_CHECKOUT_CSS__", "__BCAMPX_APP_ICON_DATA_URL__",
     "__BCAMPX_SCRIPT_VERSION__", "__BCAMPX_BUILD_ID__",
 ]);
 

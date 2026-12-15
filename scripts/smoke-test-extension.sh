@@ -160,7 +160,7 @@ const checks = [
       () =>
         document.documentElement.getAttribute("data-bcampx-host") === "webextension" &&
         document.documentElement.getAttribute("data-bcampx-script-loaded") === "true" &&
-        document.documentElement.getAttribute("data-bcampx-page-kind") === "other",
+        document.documentElement.getAttribute("data-bcampx-page-kind") === "release",
       { timeout: 15000 },
     );
     const releaseChecks = await releasePage.evaluate(() => ({
@@ -174,8 +174,8 @@ const checks = [
     if (releaseChecks.loaded !== "true") {
       missing.push("bandcamp release page core booted");
     }
-    if (releaseChecks.pageKind !== "other") {
-      missing.push("bandcamp release page recognized as non-feed page");
+    if (releaseChecks.pageKind !== "release") {
+      missing.push("bandcamp release page recognized as release page");
     }
     await releasePage.close();
 

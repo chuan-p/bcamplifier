@@ -7,9 +7,10 @@ import {
 } from "../state.js";
 import { createSerialQueue } from "../utils/async.js";
 import { markDebugState } from "../utils/dom.js";
+import { getExternalHostApi } from "../utils/host-bridge.js";
 import { resolveFanIdFromPageState } from "../utils/page.js";
 import {
-    storageDelete,
+    storageDeleteMany,
     storageGet,
     storageGetByPrefix,
     storageSet,
@@ -20,6 +21,9 @@ import { normalizeReleaseUrl } from "../utils/url.js";
 const tagStorageState = {
     fanTagFanId: 0,
     releaseTagCacheInitPromise: null,
+    releaseTagPrefixUnsubscribe: null,
+    releaseTagLiveSynced: false,
+    releaseTagLiveDirty: false,
 };
 
 export const TAG_INDEX_VERSION = 4;
@@ -346,10 +350,12 @@ export function countFanTagIndexCoverage(index) {
         return stats;
     }
 
+    const now = Date.now();
     stats.itemsCount = index.items.length;
     index.items.forEach((item) => {
         const tags = getCachedReleaseTags(
             getTagTralbumKey(item.tralbumType, item.tralbumId),
+            now,
         );
         if (!tags) {
             return;
@@ -514,9 +520,10 @@ export function fanTagIndexHasUncachedItems(index) {
     if (!index || !Array.isArray(index.items)) {
         return true;
     }
+    const now = Date.now();
     return index.items.some((item) => {
         const key = getTagTralbumKey(item.tralbumType, item.tralbumId);
-        return !key || !getCachedReleaseTags(key);
+        return !key || !getCachedReleaseTags(key, now);
     });
 }
 
@@ -640,6 +647,7 @@ export function loadReleaseTagCache() {
                 }
                 STATE.releaseTagCache = cache;
                 STATE.releaseTagCacheInitialized = true;
+                bumpReleaseTagCacheVersion();
                 harvested.forEach(([key, entry]) =>
                     persistTagRecord(key, entry),
                 );
@@ -676,11 +684,56 @@ async function readAllReleaseTagRecords() {
     return entries;
 }
 
+function subscribeToReleaseTagStorageChanges() {
+    if (tagStorageState.releaseTagPrefixUnsubscribe) {
+        return;
+    }
+
+    const host = getExternalHostApi();
+    if (!host || typeof host.subscribeStoragePrefix !== "function") {
+        return;
+    }
+
+    tagStorageState.releaseTagPrefixUnsubscribe = host.subscribeStoragePrefix(
+        TAG_RECORD_PREFIX,
+        (storageKey, newValue) => {
+            if (!STATE.releaseTagCacheInitialized || !STATE.releaseTagCache) {
+                return;
+            }
+            const tagKey = String(storageKey || "").slice(
+                TAG_RECORD_PREFIX.length,
+            );
+            if (!tagKey) {
+                return;
+            }
+            if (!newValue || !Array.isArray(newValue.tags)) {
+                if (Object.prototype.hasOwnProperty.call(STATE.releaseTagCache, tagKey)) {
+                    delete STATE.releaseTagCache[tagKey];
+                    tagStorageState.releaseTagLiveDirty = true;
+                    STATE.releaseTagCacheLoadedAt = Date.now();
+                    bumpReleaseTagCacheVersion();
+                }
+                return;
+            }
+            const existing = STATE.releaseTagCache[tagKey];
+            if (!existing || Number(newValue.ts) > Number(existing.ts)) {
+                STATE.releaseTagCache[tagKey] = newValue;
+                tagStorageState.releaseTagLiveDirty = true;
+                STATE.releaseTagCacheLoadedAt = Date.now();
+                bumpReleaseTagCacheVersion();
+            }
+        },
+    );
+    tagStorageState.releaseTagLiveSynced = true;
+}
+
 async function loadReleaseTagCacheInternal() {
     const startedAt = window.performance.now();
     const cache = (await readAllReleaseTagRecords()) || {};
     STATE.releaseTagCache = cache;
     STATE.releaseTagCacheLoadedAt = Date.now();
+    tagStorageState.releaseTagLiveDirty = false;
+    subscribeToReleaseTagStorageChanges();
     markDebugState(
         "data-bcampx-tag-cache-load-ms",
         String(Math.round(window.performance.now() - startedAt)),
@@ -689,24 +742,42 @@ async function loadReleaseTagCacheInternal() {
 }
 
 // Another tab may have fetched tags since this page loaded; merge them in
-// so a search does not keep using a stale snapshot.
+// so a search does not keep using a stale snapshot. When the extension host
+// already streams prefix changes live via storage.onChanged, skip the full
+// cross-process prefix read entirely.
 export async function refreshReleaseTagCache() {
     await loadReleaseTagCache();
+    if (tagStorageState.releaseTagLiveSynced) {
+        const changed = tagStorageState.releaseTagLiveDirty;
+        tagStorageState.releaseTagLiveDirty = false;
+        STATE.releaseTagCacheLoadedAt = Date.now();
+        return changed;
+    }
     const records = await readAllReleaseTagRecords();
     if (!records) {
         return false;
     }
+    let updated = false;
     for (const [cacheKey, storedEntry] of Object.entries(records)) {
         const memoryEntry = STATE.releaseTagCache[cacheKey];
         if (!memoryEntry || Number(storedEntry.ts) > Number(memoryEntry.ts)) {
             STATE.releaseTagCache[cacheKey] = storedEntry;
+            updated = true;
         }
+    }
+    if (updated) {
+        bumpReleaseTagCacheVersion();
     }
     STATE.releaseTagCacheLoadedAt = Date.now();
     return true;
 }
 
-export function getCachedReleaseTags(key) {
+function bumpReleaseTagCacheVersion() {
+    STATE.releaseTagCacheVersion =
+        (Number(STATE.releaseTagCacheVersion) || 0) + 1;
+}
+
+export function getCachedReleaseTags(key, now = Date.now()) {
     const entry = key
         ? (STATE.releaseTagCache && STATE.releaseTagCache[key]) ||
           (STATE.releaseTagPendingWrites &&
@@ -719,7 +790,7 @@ export function getCachedReleaseTags(key) {
 
     const maxAge = Number(CONFIG.releaseTagTtlMs) || 0;
     const fetchedAt = Number(entry.ts) || 0;
-    if (!fetchedAt || (maxAge && Date.now() - fetchedAt > maxAge)) {
+    if (!fetchedAt || (maxAge && now - fetchedAt > maxAge)) {
         return null;
     }
 
@@ -730,7 +801,7 @@ export function getCachedReleaseTags(key) {
         const emptyMaxAge =
             Number(CONFIG.releaseTagEmptyTtlMs) ||
             7 * 24 * 60 * 60 * 1000;
-        if (Date.now() - fetchedAt > emptyMaxAge) {
+        if (now - fetchedAt > emptyMaxAge) {
             return null;
         }
     }
@@ -794,6 +865,7 @@ export function cacheReleaseTags(key, tags) {
             Number(entry.ts) >= Number(pendingEntry.ts)
         ) {
             STATE.releaseTagPendingWrites.set(key, entry);
+            bumpReleaseTagCacheVersion();
         }
         void loadReleaseTagCache().catch(() => {});
         return;
@@ -803,6 +875,7 @@ export function cacheReleaseTags(key, tags) {
         STATE.releaseTagCache = {};
     }
     STATE.releaseTagCache[key] = entry;
+    bumpReleaseTagCacheVersion();
     persistTagRecord(key, entry);
 }
 
@@ -891,15 +964,14 @@ export async function flushReleaseTagCache() {
 
         const finalEntries = pruneReleaseTagCache(merged);
         STATE.releaseTagCache = finalEntries;
+        bumpReleaseTagCacheVersion();
         const removals = candidates.filter(
             (key) =>
                 !Object.prototype.hasOwnProperty.call(finalEntries, key),
         );
         if (removals.length) {
-            await Promise.all(
-                removals.map((key) =>
-                    storageDelete(TAG_RECORD_PREFIX + key),
-                ),
+            await storageDeleteMany(
+                removals.map((key) => TAG_RECORD_PREFIX + key),
             );
         }
         return true;

@@ -1,13 +1,14 @@
 {
   "name": "bcamplifier",
-  "version": "3.3.4",
+  "version": "3.4.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build-userscript.mjs",
     "build:extension": "./scripts/build-extension.sh",
     "bump": "node scripts/bump-version.mjs",
-    "test": "node --test scripts/test-*.mjs",
+    "check": "npm run build && ./scripts/check-versions.sh && node scripts/check-unused-symbols.mjs && node scripts/check-architecture.mjs && ./scripts/check-extension-scope.sh && npm test",
+    "test": "node --test tests/unit/test-*.mjs",
     "test:fixtures": "node scripts/run-fixture-tests.mjs"
   },
   "devDependencies": {

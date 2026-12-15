@@ -26,8 +26,8 @@ check() {
     fi
 }
 
-check "manifest.chrome.json" "$(sed -n 's|^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*|\1|p' manifest.chrome.json | head -1)"
-check "manifest.firefox.json" "$(sed -n 's|^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*|\1|p' manifest.firefox.json | head -1)"
+check "extension/manifest.chrome.json" "$(sed -n 's|^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*|\1|p' extension/manifest.chrome.json | head -1)"
+check "extension/manifest.firefox.json" "$(sed -n 's|^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*|\1|p' extension/manifest.firefox.json | head -1)"
 check "package.json" "$PACKAGE_VERSION"
 check "bcamplifier.dev.user.js" "$DEV_VERSION"
 

@@ -6,7 +6,11 @@ import {
     STATE,
 } from "../state.js";
 import { createConcurrencyLimiter } from "../utils/async.js";
-import { incrementDebugCounter, markDebugState } from "../utils/dom.js";
+import {
+    incrementDebugCounter,
+    markDebugState,
+    parseJsonAttribute,
+} from "../utils/dom.js";
 import { TAG_INDEX_PACING_HOOKS } from "../utils/hooks.js";
 import {
     canUseExternalHostMethod,
@@ -16,39 +20,161 @@ import {
 } from "../utils/host-bridge.js";
 import { storageGet, storageSet, trackReleaseCacheEntry } from "../utils/storage.js";
 import {
+    attrContent,
+    cleanText,
+    hasVisibleEnhancements,
+    metaContent,
+} from "../utils/text-format.js";
+import {
     firstPositiveNumber,
-    isBandcampFanProfileUrl,
     isBandcampReleaseUrl,
     normalizeReleaseItemType,
     normalizeReleaseUrl,
 } from "../utils/url.js";
 import {
-    attrContent,
-    cleanText,
-    cleanTitle,
-    decodeJsString,
-    extractDescriptionHtml,
-    firstString,
-    hasVisibleEnhancements,
-    isLikelyTracklistDescription,
-    isLikelyTracklistHtml,
-    isLikelyTracklistText,
-    metaContent,
-    normalizedText,
-    plainTextToDescriptionHtml,
-    queryTexts,
-    sanitizeDescriptionHtml,
-    textContent,
-    truncate,
-    uniqueStrings,
-} from "../utils/text-format.js";
+    countUniqueSupporters,
+    createEmptyReleaseData,
+    createTrackData,
+    extractReleaseWishlistActionContext,
+    getSupporterUniqueKey,
+    htmlToDocument,
+    needsDescriptionFormatRefresh,
+    needsTrackRefresh,
+    normalizeNonNegativeInteger,
+    normalizeReleaseData,
+    normalizeSupporterItemType,
+    parseReleasePage,
+    parseTralbumData,
+    readViewerKeyFromDocument,
+    resolveReleaseTitle,
+} from "./release-parser.js";
+
+export {
+    createEmptyReleaseData,
+    createTrackData,
+    extractReleaseWishlistActionContext,
+    htmlToDocument,
+    normalizeReleaseData,
+    normalizeSupporterItemType,
+    parseJsonAttribute,
+    parseReleasePage,
+    parseTralbumData,
+    resolveReleaseTitle,
+};
+
+const WISHLIST_CONTEXT_MEMORY_TTL_MS = 5 * 60 * 1000;
+const WISHLIST_CONTEXT_MEMORY_MAX_ENTRIES = 100;
 
 const releaseDataState = {
     pendingReleaseRequests: new Map(),
     releaseViewerKey: undefined,
     pageFreshTrackReleaseKeys: new Set(),
     pendingSupporterCountRequests: new Map(),
+    wishlistActionContexts: new Map(),
 };
+
+function rememberReleaseWishlistContext(urls, doc, viewerKey) {
+    const context = extractReleaseWishlistActionContext(doc);
+    if (
+        !context ||
+        !context.canToggle ||
+        (!context.crumbs.collect_item_cb && !context.crumbs.uncollect_item_cb)
+    ) {
+        return;
+    }
+
+    const entry = {
+        ...context,
+        crumbs: { ...context.crumbs },
+        viewerKey: cleanText(viewerKey || ""),
+        fetchedAt: Date.now(),
+    };
+    const cache = releaseDataState.wishlistActionContexts;
+    const normalizedUrls = Array.from(
+        new Set(
+            (Array.isArray(urls) ? urls : [urls])
+                .map((url) => normalizeReleaseUrl(url || ""))
+                .filter(Boolean),
+        ),
+    );
+    for (const url of normalizedUrls) {
+        cache.delete(url);
+        cache.set(url, {
+            ...entry,
+            crumbs: { ...entry.crumbs },
+        });
+    }
+    while (cache.size > WISHLIST_CONTEXT_MEMORY_MAX_ENTRIES) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) {
+            break;
+        }
+        cache.delete(oldest);
+    }
+}
+
+export function getFreshReleaseWishlistContext(releaseUrl) {
+    const normalized = normalizeReleaseUrl(releaseUrl || "");
+    if (!normalized) {
+        return null;
+    }
+
+    const entry = releaseDataState.wishlistActionContexts.get(normalized);
+    if (!entry) {
+        return null;
+    }
+
+    if (Date.now() - Number(entry.fetchedAt || 0) > WISHLIST_CONTEXT_MEMORY_TTL_MS) {
+        releaseDataState.wishlistActionContexts.delete(normalized);
+        return null;
+    }
+
+    const currentViewerKey = cleanText(getReleaseViewerKey());
+    if (
+        entry.viewerKey &&
+        currentViewerKey &&
+        entry.viewerKey !== currentViewerKey
+    ) {
+        releaseDataState.wishlistActionContexts.delete(normalized);
+        return null;
+    }
+
+    return entry;
+}
+
+export function consumeReleaseWishlistContext(
+    releaseUrl,
+    usedCrumbKey,
+    nextActive,
+) {
+    const normalized = normalizeReleaseUrl(releaseUrl || "");
+    const entry = normalized
+        ? releaseDataState.wishlistActionContexts.get(normalized)
+        : null;
+    if (!entry) {
+        return;
+    }
+
+    if (usedCrumbKey && entry.crumbs) {
+        entry.crumbs[usedCrumbKey] = "";
+    }
+    if (typeof nextActive === "boolean") {
+        entry.isWishlisted = nextActive;
+    }
+    if (
+        !entry.crumbs ||
+        (!entry.crumbs.collect_item_cb && !entry.crumbs.uncollect_item_cb)
+    ) {
+        releaseDataState.wishlistActionContexts.delete(normalized);
+    }
+}
+
+export function clearReleaseWishlistContext(releaseUrl) {
+    const normalized = normalizeReleaseUrl(releaseUrl || "");
+    if (normalized) {
+        releaseDataState.wishlistActionContexts.delete(normalized);
+    }
+}
 
 export async function getReleaseData(releaseInput) {
     const requestContext = normalizeReleaseRequestContext(releaseInput);
@@ -56,7 +182,10 @@ export async function getReleaseData(releaseInput) {
     const cached = await storageGet(cacheKey, null);
     let normalizedCached =
         cached && typeof cached === "object"
-            ? normalizeReleaseData(cached)
+            ? normalizeReleaseData(cached, {
+                  descriptionSanitized:
+                      Number(cached.schemaVersion) === CACHE_SCHEMA_VERSION,
+              })
             : null;
 
     // "You own this" and the ownership link are answers about the signed-in
@@ -153,12 +282,20 @@ export async function getReleaseData(releaseInput) {
             const resolvedRequest = await resolveReleaseRequestContext(
                 requestContext,
             );
-            const html =
-                typeof resolvedRequest.html === "string"
+            const htmlOrDoc =
+                resolvedRequest.doc ||
+                (typeof resolvedRequest.html === "string"
                     ? resolvedRequest.html
-                    : await requestHtml(resolvedRequest.fetchUrl);
+                    : await requestHtml(resolvedRequest.fetchUrl));
+            const parsedDoc = htmlToDocument(htmlOrDoc);
             const data = normalizeReleaseData(
-                parseReleasePage(html, resolvedRequest.releaseUrl),
+                parseReleasePage(parsedDoc, resolvedRequest.releaseUrl),
+                { descriptionSanitized: true },
+            );
+            rememberReleaseWishlistContext(
+                [requestContext.releaseUrl, resolvedRequest.releaseUrl],
+                parsedDoc,
+                data.viewerKey,
             );
             const cacheValue = buildReleaseCacheValue(data);
 
@@ -336,15 +473,16 @@ async function tryResolveCustomDomainReleaseRequestContext(requestContext) {
     }
 
     const html = await requestHtml(releaseUrl);
+    const doc = htmlToDocument(html);
     return {
-        releaseUrl: extractReleaseCanonicalUrl(html, releaseUrl),
+        releaseUrl: extractReleaseCanonicalUrl(doc, releaseUrl),
         fetchUrl: releaseUrl,
-        html,
+        doc,
     };
 }
 
-function extractReleaseCanonicalUrl(html, fallbackUrl = "") {
-    const doc = htmlToDocument(html);
+function extractReleaseCanonicalUrl(htmlOrDoc, fallbackUrl = "") {
+    const doc = htmlToDocument(htmlOrDoc);
     const candidates = [
         attrContent(doc, 'link[rel="canonical"]', "href"),
         metaContent(doc, 'meta[property="og:url"]'),
@@ -400,7 +538,9 @@ export function hasAccountScopedReleaseFields(data) {
     return Boolean(
         data &&
             (valueClaimsOwnership(data) ||
-                cleanText(data.digitalDownloadUrl)),
+                cleanText(data.digitalDownloadUrl) ||
+                (data.wishlistState &&
+                    typeof data.wishlistState === "object")),
     );
 }
 
@@ -447,68 +587,22 @@ function getReleaseViewerKey() {
     return viewerKey;
 }
 
-function extractReleaseViewerKey(documentFromHtml) {
-    if (!documentFromHtml || typeof documentFromHtml.querySelectorAll !== "function") {
-        return "";
-    }
-
-    return readViewerKeyFromDocument(documentFromHtml);
-}
-
-// A page can carry more than one pagedata blob (the profile page ships the
-// fan data in one and the identity in another), so look through all of
-// them instead of trusting the first element in document order.
-function readViewerKeyFromDocument(doc) {
-    if (!doc || typeof doc.querySelectorAll !== "function") {
-        return "";
-    }
-
-    const nodes = Array.from(
-        doc.querySelectorAll("#pagedata[data-blob], #pagedata"),
-    );
-    for (const node of nodes) {
-        const pageData = parseJsonAttribute(node, "data-blob");
-        if (!pageData || typeof pageData !== "object") {
-            continue;
-        }
-        const fanId =
-            pageData.identities &&
-            pageData.identities.fan &&
-            pageData.identities.fan.id;
-        const fallbackFanId =
-            (pageData.fan_info && pageData.fan_info.fan_id) ||
-            (pageData.current_fan &&
-                (pageData.current_fan.fan_id ||
-                    pageData.current_fan.id));
-        // On the owner's own profile the page fan is the signed-in fan.
-        // `fan_data` describes the profile owner, so it is only usable
-        // when the page itself says it belongs to the current viewer.
-        const ownProfileFanId =
-            pageData.fan_data &&
-            pageData.fan_data.is_own_page === true
-                ? pageData.fan_data.fan_id || pageData.fan_data.id
-                : 0;
-        const normalized =
-            Number(fanId || fallbackFanId || ownProfileFanId) || 0;
-        if (normalized) {
-            return `fan:${normalized}`;
-        }
-    }
-
-    return "";
-}
 
 export function stripAccountScopedReleaseFields(data) {
     if (!data || typeof data !== "object") {
         return data;
     }
 
-    return {
+    const stripped = {
         ...data,
         digitalPrice: "",
         digitalOwnershipUrl: "",
         digitalDownloadUrl: "",
     };
+    if (Object.prototype.hasOwnProperty.call(stripped, "wishlistState")) {
+        delete stripped.wishlistState;
+    }
+    return stripped;
 }
 
 function isFreshReleaseCache(value) {
@@ -677,178 +771,6 @@ export function requestJson(url, options = {}) {
     });
 }
 
-export function htmlToDocument(html) {
-    return new DOMParser().parseFromString(html || "", "text/html");
-}
-
-export function parseJsonAttribute(node, attr) {
-    if (!node || !attr) {
-        return null;
-    }
-
-    try {
-        return JSON.parse(node.getAttribute(attr) || "null");
-    } catch (_error) {
-        return null;
-    }
-}
-
-export function parseReleasePage(html, releaseUrl) {
-    const documentFromHtml = htmlToDocument(html);
-    const tralbum = parseTralbumData(documentFromHtml);
-    const jsonLd = shouldParseJsonLdFallback(tralbum)
-        ? parseJsonLd(documentFromHtml)
-        : null;
-    const tracks = extractReleaseTracks(documentFromHtml, tralbum, jsonLd);
-    const descriptionState = extractReleaseDescriptionState(
-        documentFromHtml,
-        tralbum,
-        tracks,
-    );
-    const supporterState = extractReleaseSupporterState(
-        documentFromHtml,
-        tralbum,
-    );
-
-    return {
-        url: releaseUrl,
-        // Recorded from the response itself: the page was rendered for
-        // whichever account made this request, so it is the identity the
-        // account fields below belong to.
-        viewerKey: extractReleaseViewerKey(documentFromHtml),
-        title: resolveReleaseTitle(documentFromHtml, tralbum, jsonLd),
-        artist: resolveReleaseArtist(documentFromHtml, tralbum, jsonLd),
-        releaseDate: resolveReleaseDate(documentFromHtml, tralbum, jsonLd),
-        location: resolveReleaseLocation(documentFromHtml),
-        artUrl: metaContent(documentFromHtml, 'meta[property="og:image"]'),
-        digitalPrice: extractDigitalPrice(documentFromHtml),
-        digitalOwnershipUrl: extractDigitalOwnershipUrl(documentFromHtml),
-        isPreorder: extractReleaseIsPreorder(documentFromHtml, tralbum),
-        hasBodyDescriptionSource: descriptionState.hasBodyDescriptionSource,
-        description: descriptionState.description,
-        descriptionHtml: descriptionState.descriptionHtml,
-        tags: extractReleaseTags(documentFromHtml),
-        tracks,
-        supporterCount: supporterState.count,
-        supporterCountIsExact: supporterState.isExact,
-        supporterMoreAvailable: supporterState.moreAvailable,
-        supporterNextToken: supporterState.nextToken,
-        supporterItemId: supporterState.itemId,
-        supporterItemType: supporterState.itemType,
-    };
-}
-
-function shouldParseJsonLdFallback(tralbum) {
-    const hasTitle = Boolean(
-        cleanText(
-            firstString(
-                tralbum && tralbum.current && tralbum.current.title,
-                tralbum && tralbum.album_title,
-            ),
-        ),
-    );
-    const hasArtist = Boolean(cleanText(tralbum && tralbum.artist));
-    const hasReleaseDate = Boolean(
-        cleanText(
-            firstString(
-                tralbum && tralbum.album_release_date,
-                tralbum &&
-                    tralbum.current &&
-                    tralbum.current.release_date,
-            ),
-        ),
-    );
-    const hasTracks = Boolean(
-        tralbum &&
-            Array.isArray(tralbum.trackinfo) &&
-            tralbum.trackinfo.length,
-    );
-
-    return !(hasTitle && hasArtist && hasReleaseDate && hasTracks);
-}
-
-export function normalizeReleaseData(data) {
-    if (!data || typeof data !== "object") {
-        return createEmptyReleaseData();
-    }
-
-    const tracks = normalizeTracks(data.tracks);
-    const hasBodyDescriptionSource =
-        data.hasBodyDescriptionSource !== false;
-    const descriptionState = normalizeDescriptionState({
-        descriptionText: data.description || "",
-        descriptionHtml: data.descriptionHtml || "",
-        tracks,
-        hasBodyDescriptionSource,
-    });
-
-    return {
-        ...createEmptyReleaseData(),
-        ...data,
-        hasBodyDescriptionSource,
-        description: descriptionState.description,
-        descriptionHtml: descriptionState.descriptionHtml,
-        digitalPrice: cleanText(data.digitalPrice || ""),
-        digitalOwnershipUrl: cleanText(data.digitalOwnershipUrl || ""),
-        digitalDownloadUrl: cleanText(data.digitalDownloadUrl || ""),
-        isPreorder: data.isPreorder === true,
-        supporterCount: normalizeNonNegativeInteger(data.supporterCount),
-        supporterCountIsExact: data.supporterCountIsExact === true,
-        supporterCountLabel: cleanText(data.supporterCountLabel || ""),
-        supporterCountAuthoritative:
-            data.supporterCountAuthoritative === true,
-        supporterMoreAvailable: data.supporterMoreAvailable === true,
-        supporterNextToken: cleanText(data.supporterNextToken || ""),
-        supporterItemId: normalizeNonNegativeInteger(data.supporterItemId),
-        supporterItemType: normalizeSupporterItemType(data.supporterItemType),
-        tags: Array.isArray(data.tags)
-            ? data.tags.map((tag) => cleanText(tag)).filter(Boolean)
-            : [],
-        tracks,
-    };
-}
-
-export function createEmptyReleaseData() {
-    return {
-        url: "",
-        title: "",
-        artist: "",
-        releaseDate: "",
-        location: "",
-        digitalPrice: "",
-        digitalOwnershipUrl: "",
-        digitalDownloadUrl: "",
-        isPreorder: false,
-        description: "",
-        descriptionHtml: "",
-        tags: [],
-        tracks: [],
-        supporterCount: 0,
-        supporterCountIsExact: false,
-        supporterCountLabel: "",
-        supporterCountAuthoritative: false,
-        supporterMoreAvailable: false,
-        supporterNextToken: "",
-        supporterItemId: 0,
-        supporterItemType: "",
-    };
-}
-
-function extractReleaseIsPreorder(doc, tralbum) {
-    if (
-        tralbum &&
-        tralbum.current &&
-        tralbum.current.is_preorder === true
-    ) {
-        return true;
-    }
-
-    return Array.from(
-        doc.querySelectorAll(
-            ".buyItem.digital h4, .buyItem.digital .download-link, .buyItem.digital .buy-link",
-        ),
-    ).some((node) => /\bpre-order\b/i.test(cleanText(node.textContent || "")));
-}
 
 export async function getExactReleaseSupporterCount(releaseData, options = {}) {
     const state = normalizeReleaseSupporterState(releaseData);
@@ -1045,7 +967,10 @@ async function requestReleaseSupporterCountPage(apiUrl, payload) {
             });
         } catch (error) {
             lastError = error;
-            if (attempt >= retryCount) {
+            if (
+                attempt >= retryCount ||
+                TAG_INDEX_PACING_HOOKS.isRateLimitError(error)
+            ) {
                 break;
             }
             await waitForSupporterCountPageDelay(
@@ -1097,722 +1022,18 @@ function getReleaseSupporterCountApiUrl(releaseUrl) {
 }
 
 function normalizeReleaseSupporterState(data) {
-    const normalized = normalizeReleaseData(data);
+    const source = data && typeof data === "object" ? data : {};
     return {
-        url: normalizeReleaseUrl(normalized.url),
-        count: normalizeNonNegativeInteger(normalized.supporterCount),
-        isExact: normalized.supporterCountIsExact === true,
-        moreAvailable: normalized.supporterMoreAvailable === true,
-        nextToken: cleanText(normalized.supporterNextToken || ""),
-        itemId: normalizeNonNegativeInteger(normalized.supporterItemId),
-        itemType: normalizeSupporterItemType(normalized.supporterItemType),
+        url: normalizeReleaseUrl(source.url || ""),
+        count: normalizeNonNegativeInteger(source.supporterCount),
+        isExact: source.supporterCountIsExact === true,
+        moreAvailable: source.supporterMoreAvailable === true,
+        nextToken: cleanText(source.supporterNextToken || ""),
+        itemId: normalizeNonNegativeInteger(source.supporterItemId),
+        itemType: normalizeSupporterItemType(source.supporterItemType),
     };
 }
 
-function extractReleaseSupporterState(doc, tralbum) {
-    const collectors = parseReleaseCollectorsData(doc);
-    const tralbumIdentity = getTralbumSupporterIdentity(tralbum);
-    if (!collectors) {
-        const domCount = countDomSupporterThumbs(doc);
-        return {
-            count: domCount,
-            isExact: domCount > 0,
-            moreAvailable: false,
-            nextToken: "",
-            itemId: tralbumIdentity.itemId,
-            itemType: tralbumIdentity.itemType,
-        };
-    }
-
-    const thumbs = Array.isArray(collectors.thumbs)
-        ? collectors.thumbs
-        : [];
-    const reviews = Array.isArray(collectors.reviews)
-        ? collectors.reviews
-        : [];
-    const shownReviews = Array.isArray(collectors.shown_reviews)
-        ? collectors.shown_reviews
-        : [];
-    const supporterCount = countUniqueSupporters([
-        ...thumbs,
-        ...reviews,
-        ...shownReviews,
-    ]);
-    const fallbackCount = supporterCount || countDomSupporterThumbs(doc);
-    const moreAvailable = Boolean(collectors.more_thumbs_available);
-    const lastThumb = thumbs[thumbs.length - 1] || null;
-
-    return {
-        count: fallbackCount,
-        isExact: fallbackCount > 0 && !moreAvailable,
-        moreAvailable,
-        nextToken: cleanText(lastThumb && lastThumb.token),
-        itemId: tralbumIdentity.itemId,
-        itemType: tralbumIdentity.itemType,
-    };
-}
-
-function parseReleaseCollectorsData(doc) {
-    const node = doc.querySelector(
-        "#collectors-data[data-blob], [data-blob*='more_thumbs_available']",
-    );
-    if (!node) {
-        return null;
-    }
-
-    const parsed = parseJsonAttribute(node, "data-blob");
-    return parsed && typeof parsed === "object" ? parsed : null;
-}
-
-function countUniqueSupporters(values) {
-    const seen = new Set();
-    values.forEach((value) => {
-        const key = getSupporterUniqueKey(value);
-        if (key) {
-            seen.add(key);
-        }
-    });
-    return seen.size;
-}
-
-function getSupporterUniqueKey(value) {
-    if (!value || typeof value !== "object") {
-        return "";
-    }
-
-    const fanId = normalizeNonNegativeInteger(value.fan_id || value.fanId);
-    if (fanId) {
-        return `fan:${fanId}`;
-    }
-
-    const username = cleanText(value.username || value.url || "");
-    return username ? `user:${username.toLowerCase()}` : "";
-}
-
-function countDomSupporterThumbs(doc) {
-    const deets = doc.querySelector(".deets.populated");
-    if (!deets) {
-        return 0;
-    }
-
-    const thumbNodes = deets.querySelectorAll(".thumb");
-    if (thumbNodes.length) {
-        return thumbNodes.length;
-    }
-
-    return deets.querySelectorAll("a[href*='bandcamp.com/'] img, img")
-        .length;
-}
-
-function getTralbumSupporterIdentity(tralbum) {
-    const current = tralbum && tralbum.current ? tralbum.current : null;
-    const itemId = normalizeNonNegativeInteger(
-        current && current.id ? current.id : tralbum && tralbum.id,
-    );
-    const itemType = normalizeSupporterItemType(
-        (current && current.type) ||
-            (tralbum && tralbum.item_type) ||
-            (tralbum && tralbum.type) ||
-            "",
-    );
-
-    return {
-        itemId,
-        itemType,
-    };
-}
-
-export function normalizeSupporterItemType(value) {
-    const type = cleanText(value || "").toLowerCase();
-    if (type === "a" || type === "album") {
-        return "a";
-    }
-    if (type === "t" || type === "track") {
-        return "t";
-    }
-    return "";
-}
-
-function normalizeNonNegativeInteger(value) {
-    const number = Number(value);
-    if (!Number.isFinite(number) || number < 0) {
-        return 0;
-    }
-    return Math.floor(number);
-}
-
-export function resolveReleaseTitle(doc, tralbum, jsonLd) {
-    return (
-        firstString(tralbum && tralbum.current && tralbum.current.title) ||
-        firstString(tralbum && tralbum.album_title) ||
-        firstString(jsonLd && jsonLd.name) ||
-        metaContent(doc, 'meta[property="og:title"]') ||
-        textContent(doc, ".trackTitle") ||
-        textContent(doc, "h1") ||
-        cleanTitle(doc.title)
-    );
-}
-
-function resolveReleaseArtist(doc, tralbum, jsonLd) {
-    return (
-        firstString(tralbum && tralbum.artist) ||
-        extractJsonArtist(jsonLd) ||
-        textContent(doc, "#name-section .artist") ||
-        textContent(doc, "#band-name-location .title") ||
-        metaContent(doc, 'meta[property="og:site_name"]') ||
-        ""
-    );
-}
-
-function extractReleaseTracks(doc, tralbum, jsonLd) {
-    const tralbumTracks = uniqueTracks(extractTralbumTracks(tralbum));
-    if (tralbumTracks.length) {
-        return tralbumTracks.slice(0, CONFIG.maxTracks);
-    }
-
-    const jsonTracks = extractJsonTracks(jsonLd);
-    const domTracks = extractDomTracks(doc);
-
-    return uniqueTracks([...jsonTracks, ...domTracks]).slice(
-        0,
-        CONFIG.maxTracks,
-    );
-}
-
-function extractReleaseDescriptionState(doc, tralbum, tracks) {
-    const tralbumAbout = cleanText(
-        firstString(tralbum && tralbum.current && tralbum.current.about),
-    );
-    const tralbumAboutText = textContent(doc, ".tralbum-about");
-    const albumAboutText = textContent(doc, ".album-about");
-    const itempropDescriptionText = textContent(
-        doc,
-        "[itemprop='description']:not(meta)",
-    );
-    const rawDescriptionHtml = extractDescriptionHtml(doc);
-    const descriptionText =
-        tralbumAbout ||
-        tralbumAboutText ||
-        albumAboutText ||
-        itempropDescriptionText ||
-        "";
-    const hasBodyDescriptionSource = Boolean(
-        tralbumAbout ||
-        tralbumAboutText ||
-        albumAboutText ||
-        itempropDescriptionText ||
-        rawDescriptionHtml,
-    );
-    const descriptionState = normalizeDescriptionState({
-        descriptionText,
-        descriptionHtml: rawDescriptionHtml,
-        tracks,
-        hasBodyDescriptionSource,
-    });
-
-    return {
-        hasBodyDescriptionSource,
-        description: descriptionState.description,
-        descriptionHtml: descriptionState.descriptionHtml,
-    };
-}
-
-function extractReleaseTags(doc) {
-    return uniqueStrings([
-        ...queryTexts(doc, ".tralbum-tags a"),
-        ...queryTexts(doc, "a.tag"),
-        ...queryTexts(doc, 'a[href*="/tag/"]'),
-    ]).filter((tag) => !/^tags?$/i.test(tag));
-}
-
-function resolveReleaseDate(doc, tralbum, jsonLd) {
-    return (
-        firstString(tralbum && tralbum.album_release_date) ||
-        firstString(
-            tralbum && tralbum.current && tralbum.current.release_date,
-        ) ||
-        firstString(jsonLd && jsonLd.datePublished) ||
-        attrContent(doc, "time[datetime]", "datetime") ||
-        metaContent(doc, 'meta[itemprop="datePublished"]') ||
-        findReleasedDate(doc)
-    );
-}
-
-function resolveReleaseLocation(doc) {
-    return (
-        textContent(doc, "#band-name-location .location") ||
-        textContent(doc, ".location") ||
-        ""
-    );
-}
-
-function extractDigitalPrice(doc) {
-    return extractDigitalPriceFromBuyItem(doc) || "";
-}
-
-function extractDigitalOwnershipUrl(doc) {
-    const directLink = doc.querySelector("a.you-own-this-link[href]");
-    if (directLink && isBandcampFanProfileUrl(directLink.href)) {
-        return directLink.href;
-    }
-
-    const ownedBlock = doc.querySelector(
-        ".you-own-this.digital, .you-own-this",
-    );
-    if (!ownedBlock) {
-        return "";
-    }
-
-    const link = Array.from(ownedBlock.querySelectorAll("a[href]")).find(
-        (candidate) => isBandcampFanProfileUrl(candidate.href),
-    );
-    return link ? link.href : "";
-}
-
-function extractDigitalPriceFromBuyItem(doc) {
-    const buyItem = doc.querySelector(
-        ".buyItem.digital, .you-own-this.digital, a.you-own-this-link",
-    );
-    if (!buyItem) {
-        return "";
-    }
-
-    const explicitLabel = extractExplicitDigitalPriceLabel(
-        normalizedText(buyItem),
-    );
-    if (explicitLabel) {
-        return explicitLabel;
-    }
-
-    const basePrice = cleanText(
-        buyItem.querySelector(".base-text-color")?.textContent || "",
-    );
-    if (!basePrice) {
-        return "";
-    }
-
-    const extras = Array.from(buyItem.querySelectorAll(".buyItemExtra"))
-        .map((node) => cleanText(node.textContent || ""))
-        .filter(Boolean);
-    return normalizeDigitalPriceText([basePrice, ...extras].join(" "));
-}
-
-function extractExplicitDigitalPriceLabel(value) {
-    const text = cleanText(value || "");
-    if (/you own this/i.test(text)) {
-        return "you own this";
-    }
-    if (/free download/i.test(text)) {
-        return "free download";
-    }
-    if (/name your price/i.test(text)) {
-        return "name your price";
-    }
-
-    return "";
-}
-
-function normalizeDigitalPriceText(value) {
-    const explicitLabel = extractExplicitDigitalPriceLabel(value);
-    if (explicitLabel) {
-        return explicitLabel;
-    }
-
-    const text = cleanText(value || "")
-        .replace(/\b(?:Buy|Pre-order) Digital (?:Album|Track)\b/gi, "")
-        .replace(/\bDigital (?:Album|Track)\b/gi, "")
-        .replace(/\bStreaming \+ Download\b/gi, "")
-        .replace(/\s+/g, " ")
-        .trim();
-    if (!text || /^free download$/i.test(text)) {
-        return text;
-    }
-
-    return text;
-}
-
-function normalizeDescriptionState({
-    descriptionText,
-    descriptionHtml,
-    tracks,
-    hasBodyDescriptionSource,
-}) {
-    const cleanDescription = cleanText(descriptionText || "");
-    const truncatedDescription = truncate(
-        cleanDescription,
-        CONFIG.maxDescriptionLength,
-    );
-    const normalizedHtml =
-        sanitizeDescriptionHtml(descriptionHtml || "") ||
-        plainTextToDescriptionHtml(
-            truncatedDescription,
-            CONFIG.maxDescriptionLength,
-        );
-    const shouldSuppress =
-        !hasBodyDescriptionSource ||
-        isLikelyTracklistText(cleanDescription, tracks) ||
-        (!cleanDescription && isLikelyTracklistHtml(normalizedHtml, tracks));
-
-    return {
-        description: shouldSuppress ? "" : truncatedDescription,
-        descriptionHtml: shouldSuppress ? "" : normalizedHtml,
-    };
-}
-
-function normalizeTracks(tracks) {
-    if (!Array.isArray(tracks)) {
-        return [];
-    }
-
-    return tracks
-        .map((track) => {
-            if (!track) {
-                return null;
-            }
-
-            if (typeof track === "string") {
-                return createTrackData(track, "", "", "");
-            }
-
-            return createTrackData(
-                track.title,
-                track.trackId || track.track_id || "",
-                track.streamUrl || "",
-                track.duration || "",
-                track.titleLink || track.title_link || "",
-            );
-        })
-        .filter(Boolean);
-}
-
-function needsTrackRefresh(data) {
-    if (!data || !Array.isArray(data.tracks) || !data.tracks.length) {
-        return false;
-    }
-
-    return (
-        data.tracks.some((track) => track && track.title) &&
-        !data.tracks.some((track) => track && track.streamUrl)
-    );
-}
-
-function needsDescriptionFormatRefresh(normalizedData) {
-    if (!normalizedData || typeof normalizedData !== "object") {
-        return false;
-    }
-    if (
-        (normalizedData.description && !normalizedData.descriptionHtml) ||
-        (normalizedData.descriptionHtml &&
-            !/<(?:p|br|a)\b/i.test(normalizedData.descriptionHtml) &&
-            /\n|https?:\/\//i.test(normalizedData.description))
-    ) {
-        return true;
-    }
-
-    return isLikelyTracklistDescription(normalizedData);
-}
-
-function parseJsonLd(doc) {
-    const documents = readJsonLdDocuments(doc);
-    for (const item of documents) {
-        const release = findJsonLdReleaseCandidate(item);
-        if (release) {
-            return release;
-        }
-    }
-
-    return null;
-}
-
-function readJsonLdDocuments(doc) {
-    return Array.from(
-        doc.querySelectorAll('script[type="application/ld+json"]'),
-    )
-        .map((script) => {
-            try {
-                return JSON.parse(script.textContent.trim());
-            } catch (_error) {
-                return null;
-            }
-        })
-        .filter(Boolean);
-}
-
-function findJsonLdReleaseCandidate(documentValue) {
-    const candidates = Array.isArray(documentValue)
-        ? documentValue
-        : [documentValue];
-
-    return (
-        candidates.find((item) => {
-            const type = Array.isArray(item["@type"])
-                ? item["@type"]
-                : [item["@type"]];
-            return type.some((value) =>
-                /MusicAlbum|MusicRecording|Album|Track/i.test(
-                    String(value),
-                ),
-            );
-        }) || null
-    );
-}
-
-export function parseTralbumData(doc) {
-    const dataAttrResult = parseTralbumDataAttribute(doc);
-    if (dataAttrResult) {
-        return dataAttrResult;
-    }
-
-    return parseLegacyTralbumScriptFallback(doc);
-}
-
-function parseTralbumDataAttribute(doc) {
-    const dataNode = doc.querySelector("[data-tralbum]");
-    if (!dataNode) {
-        return null;
-    }
-
-    try {
-        return JSON.parse(dataNode.getAttribute("data-tralbum"));
-    } catch (_error) {
-        return null;
-    }
-}
-
-function parseLegacyTralbumScriptFallback(doc) {
-    const scripts = Array.from(doc.scripts);
-    const tralbumScript = scripts.find((script) =>
-        /TralbumData|trackinfo/.test(script.textContent),
-    );
-    if (!tralbumScript) {
-        return null;
-    }
-
-    const text = tralbumScript.textContent;
-    const titleMatch = text.match(/(?:album_title|title):\s*"([^"]+)"/);
-    const artistMatch = text.match(/artist:\s*"([^"]+)"/);
-    const dateMatch = text.match(/album_release_date:\s*"([^"]+)"/);
-    const trackMatches = Array.from(
-        text.matchAll(/"title"\s*:\s*"([^"]+)"/g),
-    );
-
-    return {
-        album_title: titleMatch ? decodeJsString(titleMatch[1]) : "",
-        artist: artistMatch ? decodeJsString(artistMatch[1]) : "",
-        album_release_date: dateMatch ? decodeJsString(dateMatch[1]) : "",
-        trackinfo: trackMatches.map((match) => ({
-            title: decodeJsString(match[1]),
-        })),
-    };
-}
-
-function extractJsonArtist(jsonLd) {
-    return getJsonLdEntityNames(jsonLd && jsonLd.byArtist);
-}
-
-function extractJsonTracks(jsonLd) {
-    return getJsonLdArrayValue(jsonLd && jsonLd.track)
-        .map((track) => {
-            if (typeof track === "string") {
-                return createTrackData(track, "", "", "");
-            }
-
-            return createTrackData(
-                track && track.name,
-                "",
-                "",
-                track && track.duration ? track.duration : "",
-            );
-        })
-        .filter(Boolean);
-}
-
-function getJsonLdEntityNames(value) {
-    if (!value) {
-        return "";
-    }
-
-    if (typeof value === "string") {
-        return cleanText(value);
-    }
-
-    return getJsonLdArrayValue(value)
-        .map((item) => cleanText(item && item.name))
-        .filter(Boolean)
-        .join(", ");
-}
-
-function getJsonLdArrayValue(value) {
-    if (!value) {
-        return [];
-    }
-
-    return Array.isArray(value) ? value : [value];
-}
-
-function extractDomTracks(doc) {
-    const trackTitles = queryTexts(doc, "#track_table .track-title");
-    const fallbackTitles = trackTitles.length
-        ? trackTitles
-        : queryTexts(doc, ".track-title");
-
-    return fallbackTitles.map((title) =>
-        createTrackData(title, "", "", ""),
-    );
-}
-
-function extractTralbumTracks(tralbum) {
-    if (!tralbum || !Array.isArray(tralbum.trackinfo)) {
-        return [];
-    }
-
-    return tralbum.trackinfo
-        .map((track) =>
-            createTrackData(
-                track && track.title,
-                track && (track.track_id || track.id || ""),
-                track && track.file && track.file["mp3-128"]
-                    ? track.file["mp3-128"]
-                    : "",
-                track && typeof track.duration !== "undefined"
-                    ? track.duration
-                    : "",
-                track && track.title_link ? track.title_link : "",
-            ),
-        )
-        .filter(Boolean);
-}
-
-export function createTrackData(title, trackId, streamUrl, duration, titleLink) {
-    const cleanTitleValue = cleanText(title);
-    if (!cleanTitleValue) {
-        return null;
-    }
-
-    return {
-        title: cleanTitleValue,
-        trackId: cleanText(trackId),
-        streamUrl: cleanText(streamUrl),
-        duration: normalizeTrackDuration(duration),
-        titleLink: cleanText(titleLink),
-    };
-}
-
-function normalizeTrackDuration(value) {
-    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-        return formatTrackDuration(value);
-    }
-
-    const text = cleanText(value);
-    if (!text) {
-        return "";
-    }
-
-    if (/^\d+:\d{2}(?::\d{2})?$/.test(text)) {
-        return text;
-    }
-
-    const isoMatch = text.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i);
-    if (isoMatch) {
-        const hours = Number(isoMatch[1] || 0);
-        const minutes = Number(isoMatch[2] || 0);
-        const seconds = Number(isoMatch[3] || 0);
-        return formatTrackDuration(hours * 3600 + minutes * 60 + seconds);
-    }
-
-    const numeric = Number(text);
-    if (Number.isFinite(numeric) && numeric > 0) {
-        return formatTrackDuration(numeric);
-    }
-
-    return "";
-}
-
-function formatTrackDuration(totalSeconds) {
-    if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) {
-        return "";
-    }
-
-    const whole = Math.round(totalSeconds);
-    const hours = Math.floor(whole / 3600);
-    const minutes = Math.floor((whole % 3600) / 60);
-    const seconds = whole % 60;
-    if (hours > 0) {
-        return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-    }
-
-    return `${minutes}:${String(seconds).padStart(2, "0")}`;
-}
-
-function uniqueTracks(values) {
-    const seenExact = new Set();
-    const seenRichTitles = new Set();
-    const seenPlainTitles = new Set();
-    const result = [];
-
-    values.forEach((track) => {
-        if (!track || !track.title) {
-            return;
-        }
-
-        const exactKey = getTrackUniquenessKey(track);
-        const titleKey = `title:${track.title.toLowerCase()}`;
-        const hasRichIdentity = !exactKey.startsWith("title:");
-
-        if (hasRichIdentity) {
-            if (seenExact.has(exactKey)) {
-                return;
-            }
-            seenExact.add(exactKey);
-            seenRichTitles.add(titleKey);
-            result.push(track);
-            return;
-        }
-
-        if (seenRichTitles.has(titleKey) || seenPlainTitles.has(titleKey)) {
-            return;
-        }
-
-        seenPlainTitles.add(titleKey);
-        result.push(track);
-    });
-
-    return result;
-}
-
-function getTrackUniquenessKey(track) {
-    const trackId = cleanText(track && track.trackId);
-    if (trackId) {
-        return `id:${trackId}`;
-    }
-
-    const titleLink = cleanText(track && track.titleLink);
-    if (titleLink) {
-        return `link:${titleLink.toLowerCase()}`;
-    }
-
-    const streamUrl = cleanText(track && track.streamUrl);
-    if (streamUrl) {
-        return `stream:${streamUrl.toLowerCase()}`;
-    }
-
-    return `title:${track.title.toLowerCase()}`;
-}
-
-function findReleasedDate(doc) {
-    const candidates = queryTexts(
-        doc,
-        ".tralbumData, .tralbum-credits, .credits, #trackInfo",
-    );
-    for (const candidate of candidates) {
-        const match = candidate.match(/released\s+([^\n.]+)/i);
-        if (match && match[1]) {
-            return match[1].trim();
-        }
-    }
-
-    return "";
-}
 
 export function rememberTracklistCacheEntry(cache, key, entry) {
     if (!cache || !key || !entry || typeof cache.set !== "function") {

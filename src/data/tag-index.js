@@ -81,7 +81,10 @@ const searchState = {
     fanId: 0,
     activeCache: null,
     normCache: new WeakMap(),
+    tagTableCache: new Map(),
 };
+
+const TAG_SEARCH_TABLE_TTL_MS = 60 * 1000;
 
 const tagIndexStats = {
     state: "",
@@ -107,9 +110,57 @@ const TAG_INDEX_STAT_ATTRS = {
     cooldownSource: ["data-bcampx-tag-index-cooldown-source", (v) => String(v || "")],
 };
 
-function waitTagIndexDelay(delayMs) {
+function createCancelSignal() {
+    const listeners = new Set();
+    return {
+        aborted: false,
+        onAbort(listener) {
+            if (this.aborted) {
+                listener();
+                return () => {};
+            }
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+        },
+        abort() {
+            if (this.aborted) {
+                return;
+            }
+            this.aborted = true;
+            listeners.forEach((listener) => {
+                try {
+                    listener();
+                } catch (_error) {}
+            });
+            listeners.clear();
+        },
+    };
+}
+
+function waitTagIndexDelay(delayMs, signal = null) {
     const delay = Math.max(0, Number(delayMs) || 0);
-    return new Promise((resolve) => window.setTimeout(resolve, delay));
+    if (!delay || (signal && signal.aborted)) {
+        return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+        let done = false;
+        let unsubscribe = null;
+        const finish = () => {
+            if (done) {
+                return;
+            }
+            done = true;
+            window.clearTimeout(timer);
+            if (unsubscribe) {
+                unsubscribe();
+            }
+            resolve();
+        };
+        const timer = window.setTimeout(finish, delay);
+        if (signal && typeof signal.onAbort === "function") {
+            unsubscribe = signal.onAbort(finish);
+        }
+    });
 }
 
 function getTagIndexGapMs() {
@@ -122,7 +173,10 @@ export function isTagIndexRateLimitError(error) {
 }
 
 // Minimum gap between requests keeps bursts under Bandcamp's rate limit.
-export async function waitTagIndexTurn() {
+export async function waitTagIndexTurn(signal = null) {
+    if (signal && signal.aborted) {
+        return;
+    }
     const gap = getTagIndexGapMs();
     if (!gap) {
         return;
@@ -132,7 +186,7 @@ export async function waitTagIndexTurn() {
     const nextAt = Math.max(now, runner.nextRequestAt);
     runner.nextRequestAt = nextAt + gap;
     if (nextAt > now) {
-        await waitTagIndexDelay(nextAt - now);
+        await waitTagIndexDelay(nextAt - now, signal);
     }
 }
 
@@ -777,94 +831,101 @@ async function fillFanTagIndexTags(fanId, kind, index) {
     }
 
     const limit = getTagIndexRequestLimiter();
-    const sliceSize = Math.max(
-        12,
-        Math.floor(Number(CONFIG.tagIndexFetchConcurrency) || 1) * 8,
+    const workerCount = Math.max(
+        1,
+        Math.min(
+            pending.length,
+            Math.floor(Number(CONFIG.tagIndexFetchConcurrency) || 1),
+        ),
     );
+    const progressBatchSize = Math.max(6, workerCount * 4);
+    const signal = createCancelSignal();
+    let cursor = 0;
     let completed = 0;
+    let completedSincePublish = 0;
     let failures = 0;
-    const runState = { aborted: false };
+    let rateLimited = false;
 
-    for (let offset = 0; offset < pending.length; offset += sliceSize) {
-        if (
-            runState.aborted ||
-            !CONFIG.enableTagSearch ||
-            !hasTagIndexFetchBudget() ||
-            isTagIndexCoolingDown()
-        ) {
-            break;
-        }
+    const shouldStop = () =>
+        signal.aborted ||
+        !CONFIG.enableTagSearch ||
+        !hasTagIndexFetchBudget() ||
+        isTagIndexCoolingDown();
 
-        const slice = pending.slice(offset, offset + sliceSize);
-        const results = await Promise.all(
-            slice.map(async (entry) => {
-                if (
-                    runState.aborted ||
-                    !CONFIG.enableTagSearch ||
-                    !hasTagIndexFetchBudget() ||
-                    isTagIndexCoolingDown()
-                ) {
-                    return null;
-                }
-                await waitTagIndexTurn();
-                if (
-                    runState.aborted ||
-                    !takeTagIndexFetchSlot() ||
-                    isTagIndexCoolingDown() ||
-                    runner.inFlightKeys.has(entry.key)
-                ) {
-                    return null;
-                }
-                runner.inFlightKeys.add(entry.key);
-                try {
-                    const tags = await limit(() =>
-                        fetchReleaseTagsFromBandcamp(entry.item),
-                    );
-                    return { entry, tags };
-                } catch (error) {
-                    const rateLimited = isTagIndexRateLimitError(error);
-                    if (rateLimited) {
-                        runState.aborted = true;
-                    }
-                    return { entry, tags: null, rateLimited };
-                } finally {
-                    runner.inFlightKeys.delete(entry.key);
-                }
-            }),
-        );
-
-        let rateLimited = false;
-        for (const result of results) {
-            if (!result) {
+    const runWorker = async () => {
+        while (!shouldStop()) {
+            const indexPos = cursor;
+            if (indexPos >= pending.length) {
+                return;
+            }
+            cursor += 1;
+            const entry = pending[indexPos];
+            if (!entry || runner.inFlightKeys.has(entry.key)) {
                 continue;
             }
-            if (result.rateLimited) {
+
+            await waitTagIndexTurn(signal);
+            if (
+                shouldStop() ||
+                !takeTagIndexFetchSlot() ||
+                runner.inFlightKeys.has(entry.key)
+            ) {
+                return;
+            }
+
+            runner.inFlightKeys.add(entry.key);
+            let tags = null;
+            let hitRateLimit = false;
+            try {
+                tags = await limit(() =>
+                    fetchReleaseTagsFromBandcamp(entry.item),
+                );
+            } catch (error) {
+                if (isTagIndexRateLimitError(error)) {
+                    hitRateLimit = true;
+                }
+            } finally {
+                runner.inFlightKeys.delete(entry.key);
+            }
+
+            if (hitRateLimit) {
                 rateLimited = true;
-                runState.aborted = true;
-                continue;
+                signal.abort();
+                return;
             }
-            if (Array.isArray(result.tags)) {
-                cacheReleaseTags(result.entry.key, result.tags);
-                delete index.failures[result.entry.key];
-                completed += 1;
-                continue;
-            }
-            failures += 1;
-            index.failures[result.entry.key] = Date.now();
-            if (failures >= 8) {
-                runState.aborted = true;
-            }
-        }
 
-        if (completed) {
-            markFanTagIndexDirty(fanId, kind, index, false);
-            publishFanTagIndexDebug(fanId);
-            notifyFanTagSearchIndexProgress(fanId, kind);
+            if (Array.isArray(tags)) {
+                cacheReleaseTags(entry.key, tags);
+                delete index.failures[entry.key];
+                completed += 1;
+                completedSincePublish += 1;
+                if (completedSincePublish >= progressBatchSize) {
+                    completedSincePublish = 0;
+                    markFanTagIndexDirty(fanId, kind, index, false);
+                    publishFanTagIndexDebug(fanId);
+                    notifyFanTagSearchIndexProgress(fanId, kind);
+                }
+                continue;
+            }
+
+            failures += 1;
+            index.failures[entry.key] = Date.now();
+            if (failures >= 8) {
+                signal.abort();
+                return;
+            }
         }
-        if (rateLimited) {
-            await activateTagIndexCooldown("tags");
-            break;
-        }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+    if (completed) {
+        markFanTagIndexDirty(fanId, kind, index, false);
+        publishFanTagIndexDebug(fanId);
+        notifyFanTagSearchIndexProgress(fanId, kind);
+    }
+    if (rateLimited) {
+        await activateTagIndexCooldown("tags");
     }
 
     markFanTagIndexDirty(fanId, kind, index, false);
@@ -950,7 +1011,37 @@ async function buildFanTagIndexForKind(seed, kind) {
     };
 }
 
+const TAG_INDEX_RUNNER_LOCK_NAME = "bcampx:tagIndexRunner";
+
+function withTagIndexRunnerLock(task) {
+    const locks =
+        typeof navigator === "object" && navigator ? navigator.locks : null;
+    if (!locks || typeof locks.request !== "function") {
+        return task();
+    }
+
+    let started = false;
+    return locks
+        .request(TAG_INDEX_RUNNER_LOCK_NAME, { ifAvailable: true }, (lock) => {
+            if (!lock) {
+                return undefined;
+            }
+            started = true;
+            return task();
+        })
+        .catch((error) => {
+            if (started) {
+                throw error;
+            }
+            return task();
+        });
+}
+
 async function runFanTagIndexBuild(options = {}) {
+    return withTagIndexRunnerLock(() => runFanTagIndexBuildUnlocked(options));
+}
+
+async function runFanTagIndexBuildUnlocked(options = {}) {
     const background = options.background === true;
     if (runner.active) {
         return;
@@ -1196,6 +1287,20 @@ function scheduleFanTagIndexRun(delayMs, options = {}) {
 }
 
 export function scheduleFanTagBackgroundFill() {
+    // Only run background tag fills from the bandcamp.com origin so
+    // navigator.locks serialises tabs cleanly and same-origin requests avoid
+    // cross-subdomain background fetches and duplicate work across artist tabs.
+    const hostname = String(
+        (typeof window === "object" &&
+            window &&
+            window.location &&
+            window.location.hostname) ||
+            "",
+    ).toLowerCase();
+    if (hostname && hostname !== "bandcamp.com") {
+        return;
+    }
+
     scheduleFanTagIndexRun(
         Math.max(5000, Number(CONFIG.tagIndexBackgroundStartDelayMs) || 15000),
         { background: true },
@@ -1215,7 +1320,55 @@ function getNormalizedTagList(tags) {
     return normalized;
 }
 
-async function findFanTagSearchMatches(fanId, kind, query) {
+function getFanTagSearchTable(fanId, kind, index, now = Date.now()) {
+    const cacheKey = `${fanId}:${kind}`;
+    const cacheVersion = Number(STATE.releaseTagCacheVersion) || 0;
+    const tagCacheRef = STATE.releaseTagCache;
+    const items = index && Array.isArray(index.items) ? index.items : [];
+    const itemsLength = items.length;
+    const cached = searchState.tagTableCache.get(cacheKey);
+    if (
+        cached &&
+        cached.index === index &&
+        cached.itemsLength === itemsLength &&
+        cached.cacheVersion === cacheVersion &&
+        cached.tagCacheRef === tagCacheRef &&
+        now - cached.builtAt < TAG_SEARCH_TABLE_TTL_MS
+    ) {
+        return cached.entries;
+    }
+
+    const entries = [];
+    for (let indexPos = 0; indexPos < itemsLength; indexPos += 1) {
+        const item = items[indexPos];
+        const tags = getCachedReleaseTags(
+            getTagTralbumKey(item.tralbumType, item.tralbumId),
+            now,
+        );
+        if (!tags || !tags.length) {
+            continue;
+        }
+        const normalizedTags = getNormalizedTagList(tags);
+        entries.push({
+            item,
+            tags,
+            normalizedTags,
+            joinedTags: `\u0000${normalizedTags.join("\u0000")}\u0000`,
+        });
+    }
+
+    searchState.tagTableCache.set(cacheKey, {
+        index,
+        itemsLength,
+        cacheVersion,
+        tagCacheRef,
+        builtAt: now,
+        entries,
+    });
+    return entries;
+}
+
+export async function findFanTagSearchMatches(fanId, kind, query) {
     const normalized = normalizeTagQuery(query);
     const tokens = normalized.split(" ").filter(Boolean);
     if (!fanId || !kind || !tokens.length) {
@@ -1225,34 +1378,41 @@ async function findFanTagSearchMatches(fanId, kind, query) {
     const index = await loadFanTagIndex(fanId, kind);
     await loadReleaseTagCache();
 
+    const entries = getFanTagSearchTable(fanId, kind, index, Date.now());
     const matches = [];
-    for (const item of index.items) {
-        const tags = getCachedReleaseTags(
-            getTagTralbumKey(item.tralbumType, item.tralbumId),
-        );
-        if (!tags || !tags.length) {
+    for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
+        const entry = entries[entryIndex];
+        let allMatched = true;
+        for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
+            if (!entry.joinedTags.includes(tokens[tokenIndex])) {
+                allMatched = false;
+                break;
+            }
+        }
+        if (!allMatched) {
             continue;
         }
-        const normalizedTags = getNormalizedTagList(tags);
+
         const hits = [];
-        let allMatched = true;
-        for (const token of tokens) {
-            const tagIndex = normalizedTags.findIndex((tag) =>
+        for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
+            const token = tokens[tokenIndex];
+            const tagIndex = entry.normalizedTags.findIndex((tag) =>
                 tag.includes(token),
             );
             if (tagIndex < 0) {
                 allMatched = false;
                 break;
             }
-            if (!hits.includes(tags[tagIndex])) {
-                hits.push(tags[tagIndex]);
+            const matchedTag = entry.tags[tagIndex];
+            if (!hits.includes(matchedTag)) {
+                hits.push(matchedTag);
             }
         }
         if (allMatched) {
             matches.push({
-                item,
+                item: entry.item,
                 tags: hits,
-                exact: normalizedTags.includes(normalized),
+                exact: entry.normalizedTags.includes(normalized),
             });
         }
     }

@@ -19,9 +19,10 @@ Bandcamplifier is an open source userscript and browser extension that improves 
 - Enriches feed cards with release metadata loaded from linked album or track pages
 - Turns artist and label `/music` pages into an enhanced release feed
 - Replaces the `supported by` column with a readable inline tracklist on compatible cards
-- Lets you play tracks from the feed and keeps a persistent bottom player in sync
+- Lets you play tracks from the feed and keeps a persistent bottom player in sync (with selectable appearance, saved volume, customizable keyboard shortcuts, and Media Session controls)
 - Adds per-track `wish` actions in the inline tracklist
 - Opens Bandcamp's native buy dialog from the feed without automating the final purchase step
+- Adds checkout tracklist previews and single-item removal on Bandcamp checkout pages
 - Merges adjacent duplicate `bought a track` cards for the same fan and release
 - Extends your own collection and wishlist search to release tags, so searching `techno` finds records that only carry that tag (opt-in: enable "Tag search" in the player settings; it is off by default and builds the index in the background)
 - Coexists with [Batchcamp](https://github.com/hyphmongo/batchcamp): its bulk-download controls are scoped to the grid view, so they never act on a grid nobody can see (see [Batchcamp coexistence](#batchcamp-coexistence))
@@ -51,26 +52,19 @@ The trade-off is explicit: Batchcamp's bulk download lives in the grid view. Swi
 - [`src/index.js`](./src/index.js): userscript entry point
 - [`src/state.js`](./src/state.js): shared configuration, constants, and runtime state
 - [`src/bcamplifier.core.js`](./src/bcamplifier.core.js): bootstrap, page/card detection, settings, observers, and auto-fetch scheduling
-- [`src/features/card-renderer.js`](./src/features/card-renderer.js): feed card shell rendering, supported-slot layout, and expand controllers
-- [`src/features/card-merge.js`](./src/features/card-merge.js): adjacent track-purchase card merging
-- [`src/features/release-page.js`](./src/features/release-page.js): release page buy autofill, collection search handoff, and unavailable-link guards
-- [`src/features/artist-music-feed.js`](./src/features/artist-music-feed.js): artist/label feed, fan collection feed and tag-aware search
-- [`src/features/player.js`](./src/features/player.js): shared audio, playback routing, player shell and media session
-- [`src/features/track-actions.js`](./src/features/track-actions.js): per-track wishlist/buy helper frame and its bridge
-- [`src/data/release-data.js`](./src/data/release-data.js): release page parsing, API tracklist fallback, and cache
-- [`src/data/tag-index.js`](./src/data/tag-index.js): local tag index for collection/wishlist search
+- [`src/features/feed/`](./src/features/feed): feed card DOM helpers, adjacent track-purchase merging, card rendering, and artist/label/collection feeds
+- [`src/features/player/`](./src/features/player): shared audio, playback routing, player shell, viewport follow, shortcuts, settings, and wishlist sync
+- [`src/features/release/`](./src/features/release): release page buy autofill, shortcuts, collection search handoff, unavailable-link guards, and per-track wishlist/buy helpers
+- [`src/features/checkout/`](./src/features/checkout): single-item cart removal and checkout tracklist preview
+- [`src/data/`](./src/data): release page parser, release transport/cache, fan collection data, and local tag index
 - [`src/styles/`](./src/styles): CSS bundled into the generated userscript
 - [`src/ui/`](./src/ui): UI modules bundled into the generated userscript
-- [`src/utils/`](./src/utils): shared async, DOM, storage, text-formatting, and host-error modules
+- [`src/utils/`](./src/utils): shared async, DOM, page detection, hook registries, storage, text-formatting, and host-error modules
 - [`bcamplifier.user.js`](./bcamplifier.user.js): generated release userscript
 - [`bcamplifier.dev.user.js`](./bcamplifier.dev.user.js): local Tampermonkey dev loader
-- [`manifest.chrome.json`](./manifest.chrome.json): Chrome extension manifest
-- [`manifest.firefox.json`](./manifest.firefox.json): Firefox extension manifest
-- [`extension.shared.js`](./extension.shared.js): shared WebExtension helpers and API wrapper
-- [`extension.content.js`](./extension.content.js): extension adapter for the shared core
-- [`extension.background.js`](./extension.background.js): extension background bridge
-- [`extension.host-errors.js`](./extension.host-errors.js): generated copy of the shared host error mapping
-- [`scripts/`](./scripts): build and verification helpers
+- [`extension/`](./extension): Chrome/Firefox manifests, extension adapters (`extension.shared.js`, `extension.content.js`, `extension.background.js`, `extension.host-permission.*`), and generated `extension.host-errors.js`
+- [`tests/unit/`](./tests/unit): Node unit tests
+- [`scripts/`](./scripts): build, architecture, version, and smoke verification helpers
 
 ## Installation
 
@@ -174,22 +168,18 @@ Recommended workflow:
 Run the core checks from the repository root:
 
 ```sh
-npm run build
-git diff --exit-code -- bcamplifier.user.js extension.host-errors.js
-for file in $(find src -name '*.js'); do node --check "$file"; done
-node --check bcamplifier.user.js
-npm test
+npm run check
+git diff --exit-code -- bcamplifier.user.js extension/extension.host-errors.js
 npm run test:fixtures
-./scripts/check-versions.sh
-./scripts/check-extension-scope.sh
-./scripts/build-extension.sh
+npm run build:extension
 ./scripts/smoke-test-extension.sh
 ./scripts/smoke-test-firefox.sh
 ```
 
 The verification helpers are:
 
-- `npm test` (`scripts/test-*.mjs`): runs all unit tests (async primitives, date/text formatting, release parser, tag-index persistence, host errors, and extension host/permission bridges)
+- `npm run check`: runs `npm run build`, version consistency, unused symbol check, architecture/layer check, extension scope check, and all unit tests
+- `npm test` (`tests/unit/test-*.mjs`): runs all unit tests (async primitives, date/text formatting, release parser, checkout helpers, tag-index persistence, host errors, and extension host/permission bridges)
 - [`scripts/run-fixture-tests.mjs`](./scripts/run-fixture-tests.mjs): unified headless Chrome fixture test runner covering feed, artist/label `/music`, grid-to-list switching, buy-link titles, description URL wrapping, helper auth, fan profiles/collection/wishlist/tag search, own-collection purchase preservation, Batchcamp coexistence, init failure isolation, and playback intent
 - [`scripts/check-extension-scope.sh`](./scripts/check-extension-scope.sh): locks extension scope to the intended Bandcamp URLs
 - [`scripts/smoke-test-extension.sh`](./scripts/smoke-test-extension.sh): checks that the Chrome build loads without manifest-level errors

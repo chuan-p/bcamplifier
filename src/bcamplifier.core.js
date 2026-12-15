@@ -1,9 +1,8 @@
-import { createTrackData, normalizeReleaseData, parseJsonAttribute } from "./data/release-data.js";
+import { createTrackData, normalizeReleaseData } from "./data/release-data.js";
 import { scheduleFanTagBackgroundFill, setupFanTagSearch } from "./data/tag-index.js";
 import {
     buildArtistMusicFeed,
     buildFanTagSearchNativeRelease,
-    findArtistMusicSourceGrid,
     handleArtistMusicNativeLoadMoreClick,
     hasFanCollectionContextMutation,
     isCurrentFanProfileOwner,
@@ -15,35 +14,50 @@ import {
     scheduleFanCollectionFeedContextSync,
     setupFanCollectionSearchPrefetch,
     setupFanCollectionTabObserver,
-} from "./features/artist-music-feed.js";
-import { isFullDiscographyCard, mergeAdjacentTrackPurchaseCards } from "./features/card-merge.js";
+} from "./features/feed/artist-music-feed.js";
+import { isFullDiscographyCard, mergeAdjacentTrackPurchaseCards } from "./features/feed/card-merge.js";
 import {
     applyReleaseShellLoadingState,
+    clearReleaseShellLoadingState,
     fetchAndRender,
+    findContentColumn,
     mountEnhancementShell,
+    playOwnFanTrackAfterLoadingStream,
     renderArtistMusicCardInitialData,
+    renderReleaseData,
     toggleDetails,
-} from "./features/card-renderer.js";
+} from "./features/feed/card-renderer.js";
 import {
     checkForPlaybackPauseRequest,
     ensurePlayerShell,
-    getCardArtUrl,
     handleDocumentAudioPlay,
+    openStandaloneSettingsFromExtension,
+    playMergedTrackTitle,
     refreshTagSearchSettingProgress,
     setupNativePlaybackInterception,
+    setupPlayerKeyboardShortcuts,
     setupPlayerMenuDismissal,
     setupSharedAudio,
     setupWaypointNavigation,
     subscribeToPlaybackPauseRequests,
-} from "./features/player.js";
+    togglePlayerSettingsFromExtension,
+} from "./features/player/player.js";
+import {
+    clearPlayerWishlistStateRetry,
+    setFavoriteButtonState,
+    syncFavoriteButtonState,
+} from "./features/player/player-wishlist.js";
+import { recordSupportPromptActiveDay } from "./features/player/support-prompt.js";
+import { setupCheckoutItemRemoval } from "./features/checkout/checkout-item-removal.js";
 import {
     applyPendingOwnedReleaseCollectionSearch,
     setupOwnedReleaseCollectionHandoff,
     setupOwnedReleaseLinkVerification,
     setupReleasePageBuyAutofill,
+    setupReleasePageKeyboardShortcuts,
     setupUnavailableReleaseLinkGuard,
-} from "./features/release-page.js";
-import { tryHandleEmbeddedTrackActionHelper } from "./features/track-actions.js";
+} from "./features/release/release-page.js";
+import { tryHandleEmbeddedTrackActionHelper } from "./features/release/track-actions.js";
 import {
     BUILD_ID,
     CONFIG,
@@ -54,6 +68,7 @@ import {
     HIDDEN_SUPPORTED_ATTR,
     INTERNAL_MUTATION_SELECTOR,
     LOADING_EXTRA_CONTEXT_TEXT,
+    MERGED_CHILD_ATTR,
     OBSERVED_ATTR,
     PLAYBACK_PAUSE_POLL_MS,
     RELEASE_LINK_SELECTOR,
@@ -64,6 +79,8 @@ import {
 } from "./state.js";
 import {
     clearNodeMemoDeep,
+    el,
+    getCardArtUrl,
     getMatchingRootOrDescendants,
     incrementDebugCounter,
     invalidateNodeMemoCache,
@@ -76,15 +93,24 @@ import {
     isAlsoBoughtRecommendationCard,
     isMalformedFeedCard,
     looksLikeFeedCard,
-} from "./utils/card-dom.js";
-import { registerTagIndexUiHooks } from "./utils/hooks.js";
+} from "./features/feed/card-dom.js";
+import {
+    registerCardRenderHooks,
+    registerFeedRuntimeHooks,
+    registerPlayerUiHooks,
+    registerTagIndexUiHooks,
+} from "./utils/hooks.js";
+import { getExternalHostApi } from "./utils/host-bridge.js";
 import {
     getCardController,
+    getEnhancerPageKind,
+    isArtistMusicPage,
+    isCheckoutPage,
     isCurrentFanCollectionPage,
-    isFanCollectionPage,
-    isFanWishlistPage,
+    isFeedEnhancerPage,
     loadUserSettings,
     setCardController,
+    subscribeToUserSettingsChanges,
 } from "./utils/page.js";
 import { cleanText, normalizedText } from "./utils/text-format.js";
 import {
@@ -132,13 +158,38 @@ export function init() {
         isProfileOwner: isCurrentFanProfileOwner,
         buildNativeRelease: buildFanTagSearchNativeRelease,
     });
-    markDebugState(
-        "data-bcampx-page-kind",
-        getEnhancerPageKind(),
-    );
+    registerFeedRuntimeHooks({
+        ensureCardController,
+        queueAutoFetch,
+        scheduleScan,
+        suspendMutationObserver,
+        resumeMutationObserver,
+        updateAutoFetchDebugState,
+        getStoryCardsFromRoots,
+        isBcampxInternalMutationNode,
+    });
+    registerPlayerUiHooks({
+        playOwnFanTrackAfterLoadingStream,
+        playMergedTrackTitle,
+        clearPlayerWishlistStateRetry,
+        setFavoriteButtonState,
+        syncFavoriteButtonState,
+    });
+    registerCardRenderHooks({
+        renderReleaseData,
+        findContentColumn,
+    });
+    const pageKind = getEnhancerPageKind();
+    markDebugState("data-bcampx-page-kind", pageKind);
 
     if (tryHandleEmbeddedTrackActionHelper()) {
         markDebugState("data-bcampx-init-state", "helper");
+        return;
+    }
+
+    if (isStandaloneSettingsDocument()) {
+        markDebugState("data-bcampx-init-state", "standalone-settings");
+        initializeStandaloneSettingsPage();
         return;
     }
 
@@ -147,18 +198,36 @@ export function init() {
         return;
     }
 
+    setupExtensionSettingsTrigger();
     setupGlobalPlaybackBridge();
-    setupOwnedReleaseCollectionHandoff();
-    void applyPendingOwnedReleaseCollectionSearch();
 
-    setupReleasePageBuyAutofill();
+    if (pageKind === "checkout" || isCheckoutPage()) {
+        initializeCheckoutPage();
+        return;
+    }
+
+    if (pageKind === "release") {
+        initializeReleasePage();
+        return;
+    }
 
     if (STATE.initialized || !isFeedEnhancerPage()) {
+        if (!isFeedEnhancerPage()) {
+            void loadUserSettings();
+            setupOwnedReleaseCollectionHandoff();
+            void applyPendingOwnedReleaseCollectionSearch();
+            setupReleasePageBuyAutofill();
+            setupReleasePageKeyboardShortcuts();
+        }
         if (STATE.initialized) {
             markDebugState("data-bcampx-init-state", "already-initialized");
         }
         return;
     }
+
+    setupOwnedReleaseCollectionHandoff();
+    void applyPendingOwnedReleaseCollectionSearch();
+    setupReleasePageBuyAutofill();
 
     STATE.initialized = true;
     markDebugState("data-bcampx-init-state", "starting");
@@ -176,8 +245,28 @@ export function init() {
         });
 }
 
+function initializeCheckoutPage() {
+    void loadUserSettings().then(() => {
+        setupSharedAudio();
+        setupPlayerMenuDismissal();
+        setupPlayerKeyboardShortcuts();
+        ensurePlayerShell();
+    });
+    setupCheckoutItemRemoval();
+}
+
+function initializeReleasePage() {
+    void loadUserSettings();
+    subscribeToUserSettingsChanges();
+    setupOwnedReleaseCollectionHandoff();
+    void applyPendingOwnedReleaseCollectionSearch();
+    setupReleasePageBuyAutofill();
+    setupReleasePageKeyboardShortcuts();
+}
+
 async function initializeFeedEnhancer() {
     await loadUserSettings();
+    void recordSupportPromptActiveDay();
     setupSharedAudio();
     setupWaypointNavigation();
     setupNativePlaybackInterception();
@@ -185,6 +274,7 @@ async function initializeFeedEnhancer() {
     setupOwnedReleaseLinkVerification();
     setupFanCollectionSearchPrefetch();
     setupPlayerMenuDismissal();
+    setupPlayerKeyboardShortcuts();
     injectStyles();
     try {
         await buildArtistMusicFeed();
@@ -211,6 +301,54 @@ async function initializeFeedEnhancer() {
     rearmArtistMusicFeedCardObservers(STATE.artistMusicFeedNode);
     scheduleArtistMusicFeedVisibleFetch(STATE.artistMusicFeedNode);
     setupMutationObserver();
+}
+
+function isStandaloneSettingsDocument() {
+    return Boolean(
+        document.documentElement &&
+            document.documentElement.getAttribute(
+                "data-bcampx-standalone-settings",
+            ) === "true",
+    );
+}
+
+function initializeStandaloneSettingsPage() {
+    const host = getExternalHostApi();
+    if (host && typeof host.subscribeOpenSettings === "function") {
+        // Already viewing the standalone settings page; confirm handled so
+        // clicking the toolbar icon again does not spawn duplicate tabs.
+        host.subscribeOpenSettings(() => true);
+    }
+
+    void loadUserSettings()
+        .catch(() => {})
+        .finally(() => {
+            openStandaloneSettingsFromExtension();
+        });
+}
+
+function setupExtensionSettingsTrigger() {
+    if (window.top !== window) {
+        return;
+    }
+
+    const host = getExternalHostApi();
+    if (!host || typeof host.subscribeOpenSettings !== "function") {
+        return;
+    }
+
+    host.subscribeOpenSettings(() => {
+        if (STATE.playerUi) {
+            togglePlayerSettingsFromExtension();
+            return true;
+        }
+        void loadUserSettings()
+            .catch(() => {})
+            .finally(() => {
+                togglePlayerSettingsFromExtension();
+            });
+        return true;
+    });
 }
 
 function setupGlobalPlaybackBridge() {
@@ -251,138 +389,6 @@ export function ensureCardController(card, releaseUrl) {
     return getCardController(card);
 }
 
-function isFeedPage() {
-    return (
-        /(^|\/)feed\/?$/.test(window.location.pathname) ||
-        /\/feed\//.test(window.location.pathname)
-    );
-}
-
-export function isFeedEnhancerPage() {
-    return (
-        isFeedPage() ||
-        isArtistMusicPage() ||
-        isBandcampFanCollectionPageUrl(window.location.href)
-    );
-}
-
-function getEnhancerPageKind() {
-    if (isFeedPage()) {
-        return "feed";
-    }
-
-    if (isArtistMusicPage()) {
-        return "artist-music";
-    }
-
-    if (isFanCollectionPage()) {
-        return isFanWishlistPage() ? "fan-wishlist" : "fan-collection";
-    }
-
-    if (isBandcampFanCollectionPageUrl(window.location.href)) {
-        return "fan-other";
-    }
-
-    return "other";
-}
-
-export function isArtistMusicPage() {
-    const path = window.location.pathname || "/";
-    if (/\/(album|track|merch|community|fans|feed|artists|video|live)(\/|$)/.test(path)) {
-        return false;
-    }
-
-    if (
-        !(
-            path === "/" ||
-            /(^|\/)(music|audio)\/?$/.test(path)
-        )
-    ) {
-        return false;
-    }
-
-    if (path === "/" && !isRootArtistMusicPath()) {
-        return false;
-    }
-
-    if (!hasArtistMusicBandEvidence()) {
-        return false;
-    }
-
-    return hasArtistMusicReleaseGrid();
-}
-
-function isRootArtistMusicPath() {
-    const tralbumPath = getTralbumPathname();
-    if (!tralbumPath) {
-        return true;
-    }
-
-    return tralbumPath === "/" || tralbumPath === "/music";
-}
-
-function getTralbumPathname() {
-    const tralbumData =
-        parseJsonAttribute(
-            document.querySelector("[data-tralbum]"),
-            "data-tralbum",
-        ) || {};
-    const tralbumUrl = cleanText(tralbumData.url || "");
-    if (!tralbumUrl) {
-        return "";
-    }
-
-    try {
-        const path = new URL(tralbumUrl, window.location.href).pathname;
-        return path.replace(/\/$/, "") || "/";
-    } catch (_error) {
-        return "";
-    }
-}
-
-function hasArtistMusicBandEvidence() {
-    const bandData =
-        parseJsonAttribute(
-            document.querySelector("[data-band]"),
-            "data-band",
-        ) || {};
-    const bandUrl = cleanText(
-        bandData.https_url || bandData.url || bandData.local_url || "",
-    );
-
-    if (
-        bandData &&
-        typeof bandData === "object" &&
-        (bandData.has_public_tralbums ||
-            bandData.has_tralbums ||
-            bandData.is_label ||
-            bandUrl)
-    ) {
-        return true;
-    }
-
-    return getTralbumPathname() === "/music";
-}
-
-function hasArtistMusicReleaseGrid() {
-    const grid = findArtistMusicSourceGrid();
-    if (!grid) {
-        return false;
-    }
-
-    return Boolean(
-        grid.querySelector(
-            [
-                ".music-grid-item",
-                "[data-item-id^='album-']",
-                "[data-item-id^='track-']",
-                'a[href*="/album/"]',
-                'a[href*="/track/"]',
-            ].join(", "),
-        ),
-    );
-}
-
 function isLikelyBandcampDocument() {
     const hostname = String(window.location.hostname || "").toLowerCase();
     if (hostname === "bandcamp.com" || hostname.endsWith(".bandcamp.com")) {
@@ -411,20 +417,32 @@ function setupIntersectionObserver() {
     STATE.observer = new IntersectionObserver(
         (entries) => {
             entries.forEach((entry) => {
-                if (!entry.isIntersecting) {
+                const card = entry.target;
+                const controller = getCardController(card);
+                if (!controller) {
                     return;
                 }
 
-                const card = entry.target;
-                STATE.observer.unobserve(card);
-                const controller = getCardController(card);
-                if (
-                    controller &&
-                    !controller.loaded &&
-                    !controller.loading &&
-                    !controller.autoFetchQueued
-                ) {
-                    queueAutoFetch(controller, entry.boundingClientRect);
+                if (!entry.isIntersecting) {
+                    if (
+                        controller.autoFetchQueued &&
+                        !controller.loading &&
+                        !controller.loaded
+                    ) {
+                        dequeueOffscreenAutoFetch(controller);
+                    }
+                    return;
+                }
+
+                if (controller.loaded || controller.loading) {
+                    STATE.observer.unobserve(card);
+                    return;
+                }
+
+                if (!controller.autoFetchQueued) {
+                    queueAutoFetch(controller, entry.boundingClientRect, {
+                        cancelWhenOffscreen: true,
+                    });
                 }
             });
         },
@@ -432,7 +450,32 @@ function setupIntersectionObserver() {
     );
 }
 
-export function queueAutoFetch(controller, observedRect = null) {
+function dequeueOffscreenAutoFetch(controller) {
+    if (!controller || !STATE.autoFetchQueue.length) {
+        return;
+    }
+
+    const index = STATE.autoFetchQueue.findIndex(
+        (entry) =>
+            entry &&
+            entry.controller === controller &&
+            entry.cancelWhenOffscreen === true,
+    );
+    if (index < 0) {
+        return;
+    }
+
+    STATE.autoFetchQueue.splice(index, 1);
+    controller.autoFetchQueued = false;
+    clearReleaseShellLoadingState(controller);
+    updateAutoFetchDebugState();
+}
+
+export function queueAutoFetch(
+    controller,
+    observedRect = null,
+    options = {},
+) {
     if (
         !controller ||
         controller.loaded ||
@@ -443,9 +486,11 @@ export function queueAutoFetch(controller, observedRect = null) {
         return;
     }
 
-    // Measure before writing the loading state so the read never forces a
-    // layout flush for the write that follows it.
-    const distance = getAutoFetchQueueDistance(
+    // Measure once before writing the loading state so the read never forces
+    // a layout flush for the write that follows it. Storing the document Y
+    // lets takeNearestAutoFetch compute live viewport distance in O(1) using
+    // scrollY without touching getBoundingClientRect again.
+    const docCenterY = getAutoFetchQueueDocCenterY(
         controller.card,
         observedRect,
     );
@@ -455,7 +500,8 @@ export function queueAutoFetch(controller, observedRect = null) {
     STATE.autoFetchQueue.push({
         controller,
         sequence: ++coreState.autoFetchSequence,
-        distance,
+        docCenterY,
+        cancelWhenOffscreen: options && options.cancelWhenOffscreen === true,
     });
     updateAutoFetchDebugState();
     scheduleAutoFetchQueueDrain();
@@ -511,6 +557,10 @@ function drainAutoFetchQueue() {
             continue;
         }
 
+        if (STATE.observer) {
+            STATE.observer.unobserve(controller.card);
+        }
+
         coreState.activeAutoFetchCount += 1;
         coreState.peakAutoFetchCount = Math.max(
             coreState.peakAutoFetchCount,
@@ -534,11 +584,14 @@ function takeNearestAutoFetch() {
     let nearestIndex = 0;
     let nearestDistance = Infinity;
     let nearestSequence = Infinity;
+    const viewportHeight =
+        window.innerHeight || document.documentElement.clientHeight || 0;
+    const viewportCenterY = (Number(window.scrollY) || 0) + viewportHeight / 2;
 
     STATE.autoFetchQueue.forEach((entry, index) => {
         const distance =
-            entry && Number.isFinite(entry.distance)
-                ? entry.distance
+            entry && Number.isFinite(entry.docCenterY)
+                ? Math.abs(entry.docCenterY - viewportCenterY)
                 : Infinity;
         const sequence = Number(entry && entry.sequence) || 0;
         if (
@@ -554,11 +607,10 @@ function takeNearestAutoFetch() {
     return STATE.autoFetchQueue.splice(nearestIndex, 1)[0] || null;
 }
 
-// The viewport distance is captured once, when a card is queued, and reused
-// for every dequeue. Measuring it inside takeNearestAutoFetch instead meant
-// one forced layout read per queued card per drain step, i.e. O(queue^2)
-// reads per drain on a feed with many cards in view.
-function getAutoFetchQueueDistance(card, observedRect = null) {
+// Capture the card's document-space vertical center once at enqueue time.
+// Dequeueing compares that against scrollY + viewportHeight/2, keeping live
+// viewport priority after scrolling while avoiding O(queue^2) layout reads.
+function getAutoFetchQueueDocCenterY(card, observedRect = null) {
     if (!(card instanceof Element) || !card.isConnected) {
         return Infinity;
     }
@@ -567,9 +619,7 @@ function getAutoFetchQueueDistance(card, observedRect = null) {
         observedRect && typeof observedRect.top === "number"
             ? observedRect
             : card.getBoundingClientRect();
-    const viewportHeight =
-        window.innerHeight || document.documentElement.clientHeight || 0;
-    return Math.abs(rect.top + rect.height / 2 - viewportHeight / 2);
+    return (Number(window.scrollY) || 0) + rect.top + rect.height / 2;
 }
 
 export function updateAutoFetchDebugState() {
@@ -656,32 +706,44 @@ function setupMutationObserver() {
         let shouldSyncReleaseGridFeed = false;
 
         mutations.forEach((mutation) => {
-            markFanCollectionGridDirtyFromMutation(mutation);
             if (mutationTouchesOwnedLink(mutation)) {
                 STATE.ownedLinkCacheDirty = true;
             }
             if (mutation.type === "attributes") {
                 const target = mutation.target;
-                if (!(target instanceof Element)) {
+                if (
+                    !(target instanceof Element) ||
+                    isBcampxInternalMutationNode(target)
+                ) {
                     return;
                 }
 
-                shouldInvalidateMemo = true;
+                markFanCollectionGridDirtyFromMutation(mutation);
                 if (hasArtistMusicSourceGridMutationNode(target)) {
                     shouldSyncReleaseGridFeed = true;
+                    shouldInvalidateMemo = true;
+                    return;
                 }
                 if (hasPotentialReleaseSignal(target)) {
+                    shouldInvalidateMemo = true;
                     const story = getStoryRoot(target);
                     if (story) {
                         scheduleScan(story);
                         return;
                     }
+                    shouldFullScan = true;
+                    return;
                 }
 
-                shouldFullScan = true;
+                const story = getStoryRoot(target);
+                if (story) {
+                    shouldInvalidateMemo = true;
+                    scheduleScan(story);
+                }
                 return;
             }
 
+            let touchedExternalGridNode = false;
             Array.from(mutation.addedNodes || []).forEach((node) => {
                 if (!(node instanceof Element)) {
                     return;
@@ -695,11 +757,14 @@ function setupMutationObserver() {
                 }
 
                 if (hasArtistMusicSourceGridMutationNode(node)) {
+                    touchedExternalGridNode = true;
                     shouldSyncReleaseGridFeed = true;
+                    shouldInvalidateMemo = true;
+                    return;
                 }
 
-                shouldInvalidateMemo = true;
                 if (node.matches(FEED_CARD_ROOT_SELECTOR)) {
+                    shouldInvalidateMemo = true;
                     scheduleScan(node);
                     return;
                 }
@@ -708,20 +773,28 @@ function setupMutationObserver() {
                     ? node.querySelectorAll(FEED_CARD_ROOT_SELECTOR)
                     : [];
                 if (nestedStories.length) {
+                    shouldInvalidateMemo = true;
                     nestedStories.forEach((story) => scheduleScan(story));
                     return;
                 }
 
                 if (hasPotentialReleaseSignal(node)) {
+                    shouldInvalidateMemo = true;
                     const story = getStoryRoot(node);
                     if (story) {
                         scheduleScan(story);
                         return;
                     }
+                    shouldFullScan = true;
                 }
-
-                shouldFullScan = true;
             });
+
+            if (
+                touchedExternalGridNode ||
+                (mutation.removedNodes && mutation.removedNodes.length > 0)
+            ) {
+                markFanCollectionGridDirtyFromMutation(mutation);
+            }
         });
 
         if (shouldInvalidateMemo) {
@@ -834,7 +907,8 @@ export function isBcampxInternalMutationNode(node) {
 
 function scanForCards() {
     incrementDebugCounter("data-bcampx-scan-count");
-    const cards = getStoryCardsFromRoots(getScanRoots());
+    const roots = getScanRoots();
+    const cards = getStoryCardsFromRoots(roots);
     const scannableCards = [];
 
     cards.forEach((card) => {
@@ -845,7 +919,46 @@ function scanForCards() {
     });
 
     enhanceScannableCards(scannableCards);
-    mergeAdjacentTrackPurchaseCards(cards);
+    mergeAdjacentTrackPurchaseCards(
+        roots.includes(document)
+            ? cards
+            : expandCardsWithPrecedingSiblingsForMerge(cards),
+    );
+}
+
+function expandCardsWithPrecedingSiblingsForMerge(cards) {
+    if (!Array.isArray(cards) || !cards.length) {
+        return cards;
+    }
+
+    const cardSet = new Set(cards);
+    const expanded = [];
+    const emitted = new Set();
+
+    for (const card of cards) {
+        let prev = card.previousElementSibling;
+        while (
+            prev instanceof Element &&
+            prev.getAttribute(MERGED_CHILD_ATTR) === "true"
+        ) {
+            prev = prev.previousElementSibling;
+        }
+        if (
+            prev instanceof Element &&
+            prev.matches(FEED_CARD_ROOT_SELECTOR) &&
+            !cardSet.has(prev) &&
+            !emitted.has(prev)
+        ) {
+            emitted.add(prev);
+            expanded.push(prev);
+        }
+        if (!emitted.has(card)) {
+            emitted.add(card);
+            expanded.push(card);
+        }
+    }
+
+    return expanded;
 }
 
 function classifyStoryCard(card) {
@@ -1095,28 +1208,18 @@ function enhanceCard(card, releaseUrl, releaseRequestContext = null) {
     card.removeAttribute(SKIP_REASON_ATTR);
     card.removeAttribute(RETRYABLE_SKIP_ATTR);
 
-    const shell = document.createElement("section");
-    shell.className = "bcampx";
-
-    const meta = document.createElement("div");
-    meta.className = "bcampx__meta";
-    meta.hidden = true;
-
-    const summary = document.createElement("div");
-    summary.className = "bcampx__summary";
-
-    const text = document.createElement("span");
-    text.className = "bcampx__summary-text";
-    text.textContent = LOADING_EXTRA_CONTEXT_TEXT;
-
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "bcampx__toggle";
-    toggle.textContent = "More";
-    toggle.hidden = true;
-
-    summary.append(text, toggle);
-    shell.append(meta, summary);
+    const meta = el("div", { className: "bcampx__meta", hidden: true });
+    const text = el("span", {
+        className: "bcampx__summary-text",
+        text: LOADING_EXTRA_CONTEXT_TEXT,
+    });
+    const toggle = el("button", {
+        type: "button",
+        className: "bcampx__toggle",
+        text: "More",
+        hidden: true,
+    });
+    const shell = el("section", "bcampx", meta, el("div", "bcampx__summary", text, toggle));
     mountEnhancementShell(card, shell);
 
     const controller = {

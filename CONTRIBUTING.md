@@ -47,17 +47,13 @@ npm run build:extension
 Run the checks that match your change before opening a pull request:
 
 ```sh
-npm test                          # parsing, formatting and extension unit tests
+npm run check                     # build, version/symbol/architecture/scope checks, and unit tests
 npm run test:fixtures             # headless Chrome fixture tests
-npm run build
-node --check bcamplifier.user.js
-./scripts/check-versions.sh
-./scripts/check-extension-scope.sh
 npm run build:extension
 ./scripts/smoke-test-extension.sh
 ```
 
-The generated files (`bcamplifier.user.js`, `extension.host-errors.js`) are
+The generated files (`bcamplifier.user.js`, `extension/extension.host-errors.js`) are
 committed, so rebuild before committing or CI will report them as stale.
 
 ## Releasing

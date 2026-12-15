@@ -703,6 +703,15 @@
         );
         setActiveGrid("followers-grid");
         await wait(100);
+        const scrollCalls = [];
+        const originalScrollTo = window.scrollTo.bind(window);
+        window.scrollTo = (...args) => {
+          scrollCalls.push(args);
+          if (args.length === 1 && args[0] && typeof args[0] === "object") {
+            return originalScrollTo({ ...args[0], behavior: "instant" });
+          }
+          return originalScrollTo(...args);
+        };
         const playerTrackLink =
           playerHost &&
           playerHost.shadowRoot &&
@@ -711,6 +720,54 @@
           playerTrackLink.click();
           await wait(700);
         }
+        window.scrollTo = originalScrollTo;
+        const scrolledReleaseCard = document.querySelector(
+          '#grids .bcampx-label-feed-card[data-bcampx-release-url="https://fixture.bandcamp.com/album/release-4"]',
+        );
+        const stickyHeaderEl = document.querySelector("#grid-tabs-sticky");
+        const playerShellEl =
+          playerHost &&
+          playerHost.shadowRoot &&
+          playerHost.shadowRoot.querySelector(".bcampx-player-shell");
+        const scrolledCardRect = scrolledReleaseCard
+          ? scrolledReleaseCard.getBoundingClientRect()
+          : null;
+        const stickyRect = stickyHeaderEl
+          ? stickyHeaderEl.getBoundingClientRect()
+          : null;
+        const playerShellRect = playerShellEl
+          ? playerShellEl.getBoundingClientRect()
+          : null;
+        document.documentElement.setAttribute(
+          "data-bcampx-player-scroll-called",
+          String(scrollCalls.length > 0),
+        );
+        document.documentElement.setAttribute(
+          "data-bcampx-player-scroll-release",
+          scrolledReleaseCard
+            ? scrolledReleaseCard.getAttribute("data-bcampx-release-url") || ""
+            : "",
+        );
+        document.documentElement.setAttribute(
+          "data-bcampx-player-scroll-clear-top",
+          String(
+            Boolean(
+              scrolledCardRect &&
+                stickyRect &&
+                scrolledCardRect.top >= stickyRect.bottom - 1,
+            ),
+          ),
+        );
+        document.documentElement.setAttribute(
+          "data-bcampx-player-scroll-clear-bottom",
+          String(
+            Boolean(
+              scrolledCardRect &&
+                playerShellRect &&
+                scrolledCardRect.bottom <= playerShellRect.top + 1,
+            ),
+          ),
+        );
         document.documentElement.setAttribute(
           "data-bcampx-player-returned-grid",
           document.querySelector("#grids > .grid.active")?.id || "",

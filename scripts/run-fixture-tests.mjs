@@ -667,10 +667,13 @@ if (shouldRun("fan-profile")) {
                 'data-bcampx-wishlist-player-enabled="true"': "player wishlist enabled",
                 'data-bcampx-wishlist-player-active="true"': "player wishlist active",
                 'data-bcampx-player-returned-grid="wishlist-grid"': "restored wishlist tab",
+                'data-bcampx-player-scroll-called="true"': "scrolled via viewport math",
                 'data-bcampx-player-scroll-release="https://fixture.bandcamp.com/album/release-4"':
                     "scrolled to active release",
-                'data-bcampx-player-scroll-track="4"': "targeted exact track row",
-                'data-bcampx-player-scroll-offset="-76"': "accounted for sticky fan tabs",
+                'data-bcampx-player-scroll-clear-top="true"':
+                    "whole card cleared sticky top bar",
+                'data-bcampx-player-scroll-clear-bottom="true"':
+                    "whole card cleared bottom player",
                 'data-bcampx-wishlist-player-pending="true"': "used remote helper action",
                 'data-bcampx-wishlist-last-card-preview="true"': "rendered native preview",
                 'data-bcampx-wishlist-last-card-loaded="true"': "loaded below-viewport card",

@@ -149,7 +149,7 @@ try:
             return (
               document.documentElement.getAttribute("data-bcampx-host") === "webextension" &&
               document.documentElement.getAttribute("data-bcampx-script-loaded") === "true" &&
-              document.documentElement.getAttribute("data-bcampx-page-kind") === "other"
+              document.documentElement.getAttribute("data-bcampx-page-kind") === "release"
             );
             """
         )

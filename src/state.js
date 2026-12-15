@@ -6,6 +6,14 @@ export const ENHANCEMENT_CSS =
     typeof __BCAMPX_ENHANCEMENT_CSS__ !== "undefined"
         ? __BCAMPX_ENHANCEMENT_CSS__
         : "";
+export const CHECKOUT_CSS =
+    typeof __BCAMPX_CHECKOUT_CSS__ !== "undefined"
+        ? __BCAMPX_CHECKOUT_CSS__
+        : "";
+export const APP_ICON_DATA_URL =
+    typeof __BCAMPX_APP_ICON_DATA_URL__ !== "undefined"
+        ? __BCAMPX_APP_ICON_DATA_URL__
+        : "";
 export const SCRIPT_VERSION =
     typeof __BCAMPX_SCRIPT_VERSION__ !== "undefined"
         ? __BCAMPX_SCRIPT_VERSION__
@@ -31,6 +39,9 @@ export const CONFIG = {
     autoFillMinimumPrice: false,
     showCollectionCounts: false,
     enableTagSearch: false,
+    enableKeyboardShortcuts: true,
+    playerAppearance: "auto",
+    keyboardShortcuts: null,
     maxConcurrentFetches: 4,
     maxConcurrentAutoFetches: 4,
     maxViewSwitchPrefetchCards: 24,
@@ -92,7 +103,13 @@ export const RELEASE_CACHE_REPAIR_KEY = "bcampx:releaseCacheRepairedAt";
 
 export const USER_SETTINGS_KEY = "bcampx:userSettings";
 
+export const SUPPORT_PROMPT_KEY = "bcampx:supportPrompt";
+
 export const ARTIST_MUSIC_VIEW_KEY = "bcampx:artistMusicView";
+
+export const VIEW_TOGGLE_GUIDE_KEY = "bcampx:viewToggleGuide";
+
+export const PLAYER_VOLUME_KEY = "bcampx:playerVolume";
 
 export const PLAYBACK_PAUSE_REQUEST_KEY = "bcampx:playbackPauseRequest";
 
@@ -139,6 +156,7 @@ export const STATE = {
     playerUi: null,
     playerHost: null,
     playerSettingsOpen: false,
+    playerSettingsTab: "utility",
     unavailableReleaseUrls: new Set(),
     ownedLinkCacheDirty: true,
     apiReleaseTrackCache: new Map(),
@@ -146,9 +164,14 @@ export const STATE = {
     playerWishlistStateByUrl: new Map(),
     playerWishlistActionRequests: new Set(),
     playbackPauseUnsubscribe: null,
+    supportPromptUnsubscribe: null,
+    viewToggleGuideUnsubscribe: null,
+    playerVolumeUnsubscribe: null,
+    userSettingsUnsubscribe: null,
     memoVersion: 1,
     tagIndexCooldownUntil: 0,
     releaseTagCacheInitialized: false,
+    releaseTagCacheVersion: 1,
     releaseTagPendingWrites: new Map(),
 };
 

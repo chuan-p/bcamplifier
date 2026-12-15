@@ -115,7 +115,7 @@ const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "bcampx-userscript-smok
     await releasePage.waitForFunction(
       () =>
         document.documentElement.getAttribute("data-bcampx-script-loaded") === "true" &&
-        document.documentElement.getAttribute("data-bcampx-page-kind") === "other",
+        document.documentElement.getAttribute("data-bcampx-page-kind") === "release",
       { timeout: 15000 },
     );
 

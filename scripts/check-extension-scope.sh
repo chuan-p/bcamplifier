@@ -29,9 +29,10 @@ expected_matches = [
     "https://*.bandcamp.com/*",
 ]
 
+ext_dir = root / "extension"
 manifests = [
-    root / "manifest.chrome.json",
-    root / "manifest.firefox.json",
+    ext_dir / "manifest.chrome.json",
+    ext_dir / "manifest.firefox.json",
 ]
 
 for manifest_path in manifests:
@@ -83,7 +84,12 @@ for manifest_path in manifests:
         )
 
     for file_name in scripts:
-        if not (root / file_name).is_file():
+        candidate = (
+            root / file_name
+            if file_name == "bcamplifier.user.js"
+            else ext_dir / file_name
+        )
+        if not candidate.is_file():
             raise SystemExit(
                 f"{manifest_path.name}: content script {file_name} is not in the repo"
             )

@@ -15,25 +15,43 @@ const metaPath = path.join(srcDir, "userscript.meta.js");
 const entryPath = path.join(srcDir, "index.js");
 const playerStylesPath = path.join(srcDir, "styles", "player.css");
 const enhancementStylesPath = path.join(srcDir, "styles", "enhancements.css");
+const checkoutStylesPath = path.join(srcDir, "styles", "checkout.css");
+const appIconPath = path.join(rootDir, "assets", "icons", "icon-128.png");
 const hostErrorsPath = path.join(srcDir, "utils", "host-errors.js");
 
 const rootOutputPath = path.join(rootDir, "bcamplifier.user.js");
 const distOutputPath = path.join(distDir, "bcamplifier.user.js");
-const extensionHostErrorsPath = path.join(rootDir, "extension.host-errors.js");
+const extensionHostErrorsPath = path.join(
+    rootDir,
+    "extension",
+    "extension.host-errors.js",
+);
 
-const [meta, playerStyles, enhancementStyles] = await Promise.all([
-    readFile(metaPath, "utf8"),
-    readFile(playerStylesPath, "utf8"),
-    readFile(enhancementStylesPath, "utf8"),
-]);
+const [meta, playerStyles, enhancementStyles, checkoutStyles, appIconBytes] =
+    await Promise.all([
+        readFile(metaPath, "utf8"),
+        readFile(playerStylesPath, "utf8"),
+        readFile(enhancementStylesPath, "utf8"),
+        readFile(checkoutStylesPath, "utf8"),
+        readFile(appIconPath),
+    ]);
+
+const appIconDataUrl = `data:image/png;base64,${appIconBytes.toString("base64")}`;
 
 validateUserscriptMeta(meta);
-if (!playerStyles.trim() || !enhancementStyles.trim()) {
+if (!playerStyles.trim() || !enhancementStyles.trim() || !checkoutStyles.trim()) {
     throw new Error("Stylesheets in src/styles/ must not be empty.");
 }
 
 const scriptVersion = getUserscriptVersion(meta);
 const buildId = await computeSourceBuildId(srcDir);
+
+const [minPlayerStyles, minEnhancementStyles, minCheckoutStyles] =
+    await Promise.all([
+        minifyCss(playerStyles),
+        minifyCss(enhancementStyles),
+        minifyCss(checkoutStyles),
+    ]);
 
 const userscriptResult = await esbuild.build({
     entryPoints: [entryPath],
@@ -46,8 +64,10 @@ const userscriptResult = await esbuild.build({
     legalComments: "none",
     banner: { js: meta.trimEnd() },
     define: {
-        __BCAMPX_PLAYER_SHELL_CSS__: JSON.stringify(minifyCss(playerStyles)),
-        __BCAMPX_ENHANCEMENT_CSS__: JSON.stringify(minifyCss(enhancementStyles)),
+        __BCAMPX_PLAYER_SHELL_CSS__: JSON.stringify(minPlayerStyles),
+        __BCAMPX_ENHANCEMENT_CSS__: JSON.stringify(minEnhancementStyles),
+        __BCAMPX_CHECKOUT_CSS__: JSON.stringify(minCheckoutStyles),
+        __BCAMPX_APP_ICON_DATA_URL__: JSON.stringify(appIconDataUrl),
         __BCAMPX_SCRIPT_VERSION__: JSON.stringify(scriptVersion),
         __BCAMPX_BUILD_ID__: JSON.stringify(buildId),
     },
@@ -109,13 +129,12 @@ function getUserscriptVersion(value) {
     return match[1].trim();
 }
 
-function minifyCss(css) {
-    return css
-        .replace(/\/\*[\s\S]*?\*\//g, "")
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .join(" ");
+async function minifyCss(css) {
+    const result = await esbuild.transform(css, {
+        loader: "css",
+        minify: true,
+    });
+    return result.code.trim();
 }
 
 async function listFilesSorted(dir) {

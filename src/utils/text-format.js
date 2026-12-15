@@ -2,36 +2,39 @@ export function metaContent(doc, selector) {
     return attrContent(doc, selector, "content");
 }
 
-export function extractDescriptionHtml(doc) {
-    const descriptionNode = doc.querySelector(
-        ".tralbum-about, .album-about",
-    );
-    if (!descriptionNode) {
-        return "";
-    }
+const DESCRIPTION_ALLOWED_TAGS = new Set([
+    "A",
+    "BR",
+    "P",
+    "EM",
+    "STRONG",
+    "B",
+    "I",
+]);
 
-    return sanitizeDescriptionHtml(descriptionNode.innerHTML || "");
+let cachedDomParserCtor = null;
+let cachedDomParser = null;
+
+export function parseHtmlDocument(html) {
+    const ParserCtor = typeof DOMParser === "function" ? DOMParser : null;
+    if (!ParserCtor) {
+        return null;
+    }
+    if (!cachedDomParser || cachedDomParserCtor !== ParserCtor) {
+        cachedDomParserCtor = ParserCtor;
+        cachedDomParser = new ParserCtor();
+    }
+    return cachedDomParser.parseFromString(html || "", "text/html");
 }
 
-export function sanitizeDescriptionHtml(rawHtml) {
-    if (!rawHtml) {
-        return "";
+function buildSanitizedFragmentFromNode(root, targetDoc) {
+    if (!root || !targetDoc) {
+        return null;
     }
-
-    const parsed = new DOMParser().parseFromString(
-        `<div>${rawHtml}</div>`,
-        "text/html",
-    );
-    const root = parsed.body.firstElementChild;
-    if (!root) {
-        return "";
-    }
-
-    const allowedTags = new Set(["A", "BR", "P", "EM", "STRONG", "B", "I"]);
 
     const sanitizeNode = (node) => {
         if (node.nodeType === Node.TEXT_NODE) {
-            return parsed.createTextNode(node.textContent || "");
+            return targetDoc.createTextNode(node.textContent || "");
         }
 
         if (node.nodeType !== Node.ELEMENT_NODE) {
@@ -39,8 +42,8 @@ export function sanitizeDescriptionHtml(rawHtml) {
         }
 
         const tagName = node.tagName.toUpperCase();
-        if (!allowedTags.has(tagName)) {
-            const fragment = parsed.createDocumentFragment();
+        if (!DESCRIPTION_ALLOWED_TAGS.has(tagName)) {
+            const fragment = targetDoc.createDocumentFragment();
             Array.from(node.childNodes).forEach((child) => {
                 const sanitizedChild = sanitizeNode(child);
                 if (sanitizedChild) {
@@ -50,7 +53,7 @@ export function sanitizeDescriptionHtml(rawHtml) {
             return fragment;
         }
 
-        const cleanNode = parsed.createElement(tagName.toLowerCase());
+        const cleanNode = targetDoc.createElement(tagName.toLowerCase());
         if (tagName === "A") {
             const href = node.getAttribute("href") || "";
             if (/^https?:\/\//i.test(href)) {
@@ -70,13 +73,68 @@ export function sanitizeDescriptionHtml(rawHtml) {
         return cleanNode;
     };
 
-    const fragment = parsed.createDocumentFragment();
+    const fragment = targetDoc.createDocumentFragment();
     Array.from(root.childNodes).forEach((child) => {
         const sanitizedChild = sanitizeNode(child);
         if (sanitizedChild) {
             fragment.appendChild(sanitizedChild);
         }
     });
+    return fragment;
+}
+
+export function extractDescriptionHtml(doc) {
+    const descriptionNode = doc.querySelector(
+        ".tralbum-about, .album-about",
+    );
+    if (!descriptionNode) {
+        return "";
+    }
+
+    const fragment = buildSanitizedFragmentFromNode(descriptionNode, doc);
+    if (!fragment || !fragment.childNodes.length) {
+        return "";
+    }
+
+    const wrapper = doc.createElement("div");
+    wrapper.appendChild(fragment);
+    return wrapper.innerHTML.trim();
+}
+
+export function buildSanitizedDescriptionFragment(rawHtml, targetDoc) {
+    if (!rawHtml || !targetDoc) {
+        return null;
+    }
+
+    const parsed = parseHtmlDocument(`<div>${rawHtml}</div>`);
+    const root = parsed && parsed.body && parsed.body.firstElementChild;
+    if (!root) {
+        return null;
+    }
+
+    const fragment = buildSanitizedFragmentFromNode(root, targetDoc);
+    if (!fragment || !fragment.childNodes.length) {
+        return null;
+    }
+
+    return fragment;
+}
+
+export function sanitizeDescriptionHtml(rawHtml) {
+    if (!rawHtml) {
+        return "";
+    }
+
+    const parsed = parseHtmlDocument(`<div>${rawHtml}</div>`);
+    const root = parsed && parsed.body && parsed.body.firstElementChild;
+    if (!root) {
+        return "";
+    }
+
+    const fragment = buildSanitizedFragmentFromNode(root, parsed);
+    if (!fragment) {
+        return "";
+    }
 
     const wrapper = parsed.createElement("div");
     wrapper.appendChild(fragment);
@@ -112,11 +170,8 @@ export function descriptionHtmlToText(value) {
         return "";
     }
 
-    const parsed = new DOMParser().parseFromString(
-        `<div>${html}</div>`,
-        "text/html",
-    );
-    return cleanText(parsed.body.textContent || "");
+    const parsed = parseHtmlDocument(`<div>${html}</div>`);
+    return cleanText((parsed && parsed.body && parsed.body.textContent) || "");
 }
 
 export function isLikelyTracklistHtml(value, tracks) {
@@ -222,10 +277,13 @@ export function cleanTitle(value) {
     );
 }
 
-export function firstString(value) {
-    return typeof value === "string" && value.trim()
-        ? cleanText(value)
-        : "";
+export function firstString(...values) {
+    for (const value of values) {
+        if (typeof value === "string" && value.trim()) {
+            return cleanText(value);
+        }
+    }
+    return "";
 }
 
 export function uniqueStrings(values) {

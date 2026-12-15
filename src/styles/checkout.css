@@ -1,0 +1,187 @@
+#checkout .order-recap .order-entry-panel.bcampx-checkout-removing {
+    opacity: 0.52;
+    transition: opacity 120ms ease;
+}
+
+#checkout .order-recap .flex-row {
+    align-items: flex-start;
+}
+
+#checkout .order-recap button.bcampx-checkout-remove {
+    flex: 0 0 auto;
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    min-width: 22px;
+    margin: 0 0 0 8px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: #888;
+    font: 400 17px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    letter-spacing: 0;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+
+#checkout .order-recap button.bcampx-checkout-remove:hover:not(:disabled),
+#checkout .order-recap button.bcampx-checkout-remove:focus-visible:not(:disabled) {
+    background: rgba(0, 0, 0, 0.08);
+    color: #222;
+}
+
+#checkout .order-recap button.bcampx-checkout-remove:focus-visible {
+    outline: 2px solid #1da0c3;
+    outline-offset: 1px;
+}
+
+#checkout .order-recap button.bcampx-checkout-remove:disabled {
+    cursor: default;
+    opacity: 0.45;
+}
+
+#checkout .order-recap .bcampx-checkout-error {
+    margin: 0 0 8px;
+    padding: 8px 10px;
+    border: 1px solid #e0b4b4;
+    border-radius: 3px;
+    background: #fff6f6;
+    color: #9f3a38;
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+#checkout .order-recap .bcampx-checkout-drawer {
+    margin-top: 8px;
+    padding-top: 7px;
+    border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+#checkout .order-recap .bcampx-checkout-drawer[hidden] {
+    display: none;
+}
+
+#checkout .order-recap ol.bcampx-checkout-tracks {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+#checkout .order-recap ol.bcampx-checkout-tracks li.bcampx-checkout-track-item {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    column-gap: 7px;
+    align-items: start;
+    margin: 0;
+    padding: 2px 2px 4px;
+    background: transparent;
+    border-radius: 2px;
+    font-size: 12px;
+    line-height: 1.3;
+    color: #4a4a4a;
+}
+
+#checkout .order-recap ol.bcampx-checkout-tracks li.bcampx-checkout-track-item:last-child {
+    padding-bottom: 1px;
+}
+
+#checkout .order-recap .bcampx-checkout-drawer:not(.bcampx-checkout-drawer--all-tracks) li.bcampx-checkout-track-item--extra {
+    display: none;
+}
+
+#checkout .order-recap .bcampx-checkout-track-num {
+    color: #aaa;
+    font-size: 12px;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+    text-align: left;
+    user-select: none;
+}
+
+#checkout .order-recap button.bcampx-checkout-track-btn {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: 400 12px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    letter-spacing: 0;
+    text-align: left;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: normal;
+}
+
+#checkout .order-recap button.bcampx-checkout-track-btn:hover:not(:disabled) {
+    color: #4085b6;
+    text-decoration: underline;
+}
+
+#checkout .order-recap button.bcampx-checkout-track-btn.bcampx__track-link--active {
+    color: #4085b6;
+    text-decoration: underline;
+}
+
+#checkout .order-recap button.bcampx-checkout-track-btn:disabled {
+    color: #888;
+    cursor: default;
+}
+
+#checkout .order-recap .bcampx-checkout-track-duration {
+    color: #a0a0a0;
+    font-size: 11px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+#checkout .order-recap button.bcampx-checkout-show-tracklist,
+#checkout .order-recap button.bcampx-checkout-expand-tracks,
+#checkout .order-recap button.bcampx-checkout-permission-btn {
+    display: inline-block;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: #4085b6;
+    font: 400 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    letter-spacing: 0;
+    text-align: left;
+    cursor: pointer;
+}
+
+#checkout .order-recap button.bcampx-checkout-show-tracklist:hover,
+#checkout .order-recap button.bcampx-checkout-expand-tracks:hover,
+#checkout .order-recap button.bcampx-checkout-permission-btn:hover:not(:disabled) {
+    text-decoration: underline;
+}
+
+#checkout .order-recap button.bcampx-checkout-permission-btn:disabled {
+    color: #888;
+    cursor: default;
+}
+
+#checkout .order-recap button.bcampx-checkout-expand-tracks {
+    margin-top: 5px;
+    padding-left: 29px;
+}
+
+#checkout .escape-controls {
+    padding-bottom: 7.5rem;
+}

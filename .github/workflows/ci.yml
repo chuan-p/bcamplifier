@@ -43,11 +43,11 @@ jobs:
           for file in $(find src -name '*.js' | sort); do
             node --check "$file"
           done
-          node --check extension.background.js
-          node --check extension.content.js
-          node --check extension.shared.js
-          node --check extension.host-errors.js
-          node --check extension.host-permission.js
+          node --check extension/extension.background.js
+          node --check extension/extension.content.js
+          node --check extension/extension.shared.js
+          node --check extension/extension.host-errors.js
+          node --check extension/extension.host-permission.js
 
       - name: Rebuild userscript from source
         run: node scripts/build-userscript.mjs
@@ -56,13 +56,16 @@ jobs:
         run: |
           node --check bcamplifier.user.js
           git diff --exit-code -- bcamplifier.user.js
-          git diff --exit-code -- extension.host-errors.js
+          git diff --exit-code -- extension/extension.host-errors.js
 
       - name: Check version consistency
         run: ./scripts/check-versions.sh
 
       - name: Check for unused source functions
         run: node scripts/check-unused-symbols.mjs
+
+      - name: Check module layering and circular imports
+        run: node scripts/check-architecture.mjs
 
       - name: Run unit tests
         run: npm test

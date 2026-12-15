@@ -10,7 +10,7 @@ export const HOST_CONTEXT_LOST_MESSAGE =
 export const HOST_STORAGE_UNAVAILABLE_MESSAGE =
     "Extension storage is unavailable. Refresh the tab or restart the browser and try again.";
 export const HOST_STORAGE_FULL_MESSAGE =
-    "Extension storage is full. Clear this site's cached data or restart the browser and try again.";
+    "Extension storage is full. Clear Bandcamplifier's extension storage or restart the browser and try again.";
 
 export function describeHostError(rawMessage) {
     const message = String(rawMessage || "");

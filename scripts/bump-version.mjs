@@ -18,8 +18,8 @@ const metaPath = path.join(rootDir, "src", "userscript.meta.js");
 const devLoaderPath = path.join(rootDir, "bcamplifier.dev.user.js");
 const packagePath = path.join(rootDir, "package.json");
 const manifestPaths = [
-    path.join(rootDir, "manifest.chrome.json"),
-    path.join(rootDir, "manifest.firefox.json"),
+    path.join(rootDir, "extension", "manifest.chrome.json"),
+    path.join(rootDir, "extension", "manifest.firefox.json"),
 ];
 
 const requested = process.argv[2];

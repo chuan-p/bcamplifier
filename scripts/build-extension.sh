@@ -3,10 +3,10 @@
 set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+EXT_DIR="$ROOT_DIR/extension"
 DIST_DIR="$ROOT_DIR/dist"
 
-COMMON_FILES="
-bcamplifier.user.js
+EXTENSION_FILES="
 extension.shared.js
 extension.host-errors.js
 extension.content.js
@@ -14,8 +14,20 @@ extension.background.js
 extension.host-permission.html
 extension.host-permission.js
 extension.host-permission.css
-README.md
+extension.settings.html
+extension.settings.css
+"
+
+ROOT_FILES="
+bcamplifier.user.js
 LICENSE
+"
+
+ICON_FILES="
+icon-16.png
+icon-32.png
+icon-48.png
+icon-128.png
 "
 
 build_target() {
@@ -29,7 +41,7 @@ build_target() {
     rm -rf "$target_dir" "$zip_path"
     mkdir -p "$target_dir"
 
-    cp "$ROOT_DIR/$manifest_source" "$target_dir/manifest.json"
+    cp "$EXT_DIR/$manifest_source" "$target_dir/manifest.json"
     python3 - "$target_dir/manifest.json" "$SCRIPT_VERSION" <<'PY'
 import json
 import sys
@@ -43,12 +55,17 @@ with open(manifest_path, "w", encoding="utf-8") as handle:
     handle.write("\n")
 PY
 
-    for file in $COMMON_FILES; do
+    for file in $EXTENSION_FILES; do
+        cp "$EXT_DIR/$file" "$target_dir/$file"
+    done
+    for file in $ROOT_FILES; do
         cp "$ROOT_DIR/$file" "$target_dir/$file"
     done
 
-    mkdir -p "$target_dir/assets"
-    cp -R "$ROOT_DIR/assets/icons" "$target_dir/assets/icons"
+    mkdir -p "$target_dir/assets/icons"
+    for icon in $ICON_FILES; do
+        cp "$ROOT_DIR/assets/icons/$icon" "$target_dir/assets/icons/$icon"
+    done
 
     if command -v zip >/dev/null 2>&1; then
         (

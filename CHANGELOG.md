@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.4.0 - 2026-12-14
+
+### Added
+
+- Replace the settings menu with a tabbed modal dialog (`Utility`, `Appearance`, `Shortcuts`, `Credit`) with keyboard navigation, focus management, and `:focus-visible` indicators.
+- Open the settings dialog directly when clicking the extension toolbar icon on any Bandcamp page, or open a standalone full settings page on non-Bandcamp tabs and from extension options.
+- Add player appearance selection (`Adaptive`, `Compact`, `Classic`) to choose between the compact player layout, classic layout, or viewport-adaptive switching.
+- Add customizable keyboard shortcuts in the `Shortcuts` tab with per-shortcut editing, OS-aware modifier display (`⌘`/`⌥`/`⌃`/`⇧` on macOS, `Win` on Windows, `Super` on Linux), reserved browser shortcut protection, and reset support.
+- Add a one-click `Clear cache` control in `Utility` settings that clears cached release/tag data while preserving user settings and shortcuts.
+- Add checkout page tracklist previews and item removal enhancements.
+- Persist player volume across Bandcamp pages, tabs, and reloads.
+- Add a first-use anchored view toggle tip on artist/label and user collection/wishlist pages.
+- Add a gentle, dismissible review and Ko-fi support prompt after sustained usage.
+- Add Media Session `seekto`, `seekbackward`, `seekforward`, and position-state synchronization for system playback controls.
+
+### Changed
+
+- Improve cross-browser compatibility: isolate Chrome incognito (`split`), run same-origin credentialed fetches in the tab and omit background credentials for Firefox Multi-Account Containers and Private Windows, fix non-US keyboard layouts (AZERTY/QWERTZ) and numpad `+` shortcuts, surface storage save errors and revoked Firefox Bandcamp permissions clearly, fix Windows scrollbar player alignment and Firefox native `<audio>` height, and avoid stalled wishlist popup fallbacks.
+- Reveal per-track buy/wishlist actions on `:focus-within` as well as `:hover`.
+- Reorganize extension assets under `extension/` and unit tests under `tests/`, and modularize feed, player, release, and checkout features with architecture checks.
+
 ## 3.3.4 - 2026-11-24
 
 ### Changed
